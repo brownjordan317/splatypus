@@ -26,6 +26,15 @@ From --densify-from to --densify-until, every --densify-every iterations, Gaussi
 mean screen-space gradient (gsplat's 2DGS gradient, scaled to pixels) exceeds
 --grad-threshold are split in their plane if large or cloned if small, and nearly
 transparent ones are pruned (3DGS's adaptive density control, Kerbl et al., SIGGRAPH 2023).
+From --exposure-from (default 300; 0 = off), each photo also gets a learned gain and offset, applied to the render
+in the L1 term (exp(a) * render + b, SSIM on the render itself, and only while 1 - SSIM < 0.5), so exposure that
+varies between photos is not fitted as geometry (PGSR's exposure compensation, reimplemented: same form, its
+learning rate 0.001, betas 0.9 / 0.99; PGSR starts it at iteration 1000).
+With --pose-from N, every camera's pose is refined by the same photometric and multi-view losses from iteration N
+on: a rotation (axis-angle) and translation (in units of the scene radius) per camera, left-multiplied onto the
+solved pose, through gsplat's pose gradients (camera refinement as in BARF, Lin et al., ICCV 2021, and the
+pose-optimisation option of gsplat's trainer; implemented here). The refined cameras are written beside the
+depth, OUTPUT/poses/sparse_txt and OUTPUT/poses/trajectory.csv, since the depth only fits them.
 
 Output: OUTPUT/<frame>_grounded.npy (rendered median depth, where accumulated opacity
 passes 0.5, as 2DGS meshes; --export expected for the alpha-weighted mean; only where
@@ -212,6 +221,69 @@ def load_gaussians(path: Path, device: str, center=np.zeros(3), radius: float = 
     # file cannot be segmented (solve_labels on it would fail on the missing attribute).
     gaussians.labels = t(np.zeros((len(gaussians.means), 1)))
     return gaussians
+
+
+def axis_angle_matrices(vectors: torch.Tensor) -> torch.Tensor:
+    """(N, 3) axis-angle vectors to (N, 3, 3) rotations (Rodrigues), differentiable at zero."""
+    angle = vectors.norm(dim=-1, keepdim=True)
+    axis = vectors / angle.clamp(min=1e-12)
+    x, y, z = axis.unbind(-1)
+    zero = torch.zeros_like(x)
+    cross = torch.stack((zero, -z, y, z, zero, -x, -y, x, zero), -1).reshape(-1, 3, 3)
+    sin, cos = torch.sin(angle)[..., None], torch.cos(angle)[..., None]
+    eye = torch.eye(3, device=vectors.device).expand_as(cross)
+    # Near zero use the first-order form, whose gradient is exact there.
+    small = (angle < 1e-6)[..., None]
+    return torch.where(small, eye + torch.stack((zero, -vectors[:, 2], vectors[:, 1], vectors[:, 2], zero, -vectors[:, 0],
+                                                  -vectors[:, 1], vectors[:, 0], zero), -1).reshape(-1, 3, 3),
+                       eye + sin * cross + (1 - cos) * cross @ cross)
+
+
+def refined_viewmats(base: torch.Tensor, delta: torch.Tensor, radius: float) -> torch.Tensor:
+    """World-to-camera matrices with a per-camera correction (rotation, translation / radius) applied on the left."""
+    correction = torch.cat((torch.cat((axis_angle_matrices(delta[:, :3]), delta[:, 3:, None] * radius), 2),
+                            base[:, 3:]), 1)
+    return correction @ base
+
+
+def write_refined_cameras(model: Path, trajectory: Path, numbers: list[int], viewmats: np.ndarray, output: Path) -> None:
+    """The input COLMAP text model and trajectory with each frame's pose replaced by its refined one."""
+    from scipy.spatial.transform import Rotation
+    import csv
+    pose = {number: viewmats[i] for i, number in enumerate(numbers)}
+    (output / 'sparse_txt').mkdir(parents=True, exist_ok=True)
+    for name in ('cameras.txt', 'points3D.txt'):
+        (output / 'sparse_txt' / name).write_text((model / name).read_text())
+    lines = (model / 'images.txt').read_text().splitlines()
+    out, pose_line = [], True
+    for line in lines:
+        if line.startswith('#') or not line.strip() and pose_line:
+            out.append(line)
+            continue
+        if pose_line:
+            fields = line.split()
+            number = int(Path(fields[9]).stem)
+            if number in pose:
+                qx, qy, qz, qw = Rotation.from_matrix(pose[number][:3, :3]).as_quat()
+                fields[1:8] = [repr(float(v)) for v in (qw, qx, qy, qz, *pose[number][:3, 3])]
+            line = ' '.join(fields)
+        out.append(line)
+        pose_line = not pose_line
+    (output / 'sparse_txt' / 'images.txt').write_text('\n'.join(out) + '\n')
+    with trajectory.open(newline='') as stream:
+        reader = csv.DictReader(stream)
+        fields, rows = reader.fieldnames, list(reader)
+    for row in rows:
+        number = int(row['frame'])
+        if number in pose:
+            rotation = pose[number][:3, :3].T                                   # camera-to-world
+            centre = -rotation @ pose[number][:3, 3]
+            row.update(zip(('tx', 'ty', 'tz'), map(repr, map(float, centre))))
+            row.update(zip(('qx', 'qy', 'qz', 'qw'), map(repr, map(float, Rotation.from_matrix(rotation).as_quat()))))
+    with (output / 'trajectory.csv').open('w', newline='') as stream:
+        writer = csv.DictWriter(stream, fields)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def save_gaussians(gaussians: 'Gaussians', path: Path) -> None:
@@ -699,6 +771,13 @@ def main() -> None:
     p.add_argument('--prior-tolerance', type=float, default=.005, help='Static gate: relative agreement across views')
     p.add_argument('--prior-static', action=argparse.BooleanOptionalAction, default=True,
                    help='Use the cross-view static gate (off: every source pixel weighs 1)')
+    p.add_argument('--pose-from', type=int, default=0,
+                   help='Refine every camera pose from this iteration (0 = off); cameras written to OUTPUT/poses')
+    p.add_argument('--pose-lr', type=float, default=1e-4,
+                   help='Adam step for the pose correction (radians; translation in scene radii)')
+    p.add_argument('--trajectory', type=Path, help='Trajectory to rewrite with refined poses (default MODEL/../export)')
+    p.add_argument('--exposure-from', type=int, default=300,
+                   help='Learn a gain and offset per photo from this iteration (PGSR: 1000 of 30k; 0 = off)')
     p.add_argument('--densify-from', type=int, default=500)
     p.add_argument('--densify-until', type=int, default=1500, help='0 turns densification off')
     p.add_argument('--densify-every', type=int, default=100)
@@ -751,6 +830,15 @@ def main() -> None:
         {'params': [gaussians.opacities], 'lr': 5e-2}, {'params': [gaussians.sh0], 'lr': 2.5e-3},
         {'params': [gaussians.shN], 'lr': 2.5e-3 / 20},
         {'params': [gaussians.labels], 'lr': 5e-2}], eps=1e-15)
+    pose_delta = pose_optimiser = None
+    base_viewmats = views.viewmats.clone()
+    if a.pose_from:
+        pose_delta = torch.zeros(len(views.numbers), 6, device=device, requires_grad=True)
+        pose_optimiser = torch.optim.Adam([pose_delta], lr=a.pose_lr)
+    exposure = exposure_optimiser = None
+    if a.exposure_from:
+        exposure = torch.zeros(len(views.numbers), 2, device=device, requires_grad=True)
+        exposure_optimiser = torch.optim.Adam([exposure], lr=1e-3, betas=(.9, .99))
     priors = None
     if a.prior and a.prior_weight > 0:
         priors = Priors(views, [(name, Path(directory)) for name, directory in a.prior], near, a.prior_tolerance,
@@ -773,6 +861,8 @@ def main() -> None:
         if not order:
             order = list(rng.permutation(len(views.numbers)))
         ref = int(order.pop())
+        if pose_delta is not None and step >= a.pose_from:
+            views.viewmats = refined_viewmats(base_viewmats, pose_delta, views.radius)
         out = gaussians(views, ref)
         densifying = a.densify_from <= step < a.densify_until
         if densifying:
@@ -780,7 +870,11 @@ def main() -> None:
         image, depth, alpha = out['image'], out['depth'], out['alpha']
         normals_r, surface = out['normal'], out['depth_normal']
         target = views.images[ref]
-        rgb_loss = .8 * (image - target).abs().mean() + .2 * (1 - ssim(image, target))
+        structure = 1 - ssim(image, target)
+        compensated = image
+        if exposure is not None and step >= a.exposure_from and float(structure) < .5:
+            compensated = torch.exp(exposure[ref, 0]) * image + exposure[ref, 1]
+        rgb_loss = .8 * (compensated - target).abs().mean() + .2 * structure
         if a.pgsr_normal_loss:
             normal_loss = (views.gradient_weight(ref) * (surface * alpha[..., None] - normals_r).abs().sum(-1)).mean()
         else:
@@ -827,8 +921,13 @@ def main() -> None:
                   f"geo {mean(t['geo']):.4f} ncc {mean(t['ncc']):.4f} | multi-view active {stats['active']}/{stats['steps']}, "
                   f"samples used {stats['used'] / max(stats['sampled'], 1):.0%}, round-trip median "
                   f"{np.nanmedian(stats['error_median'][-a.log_every:]) if stats['error_median'] else float('nan'):.2f} px, "
-                  f"opacity mean {float(torch.sigmoid(gaussians.opacities).mean()):.2f}", flush=True)
+                  f"opacity mean {float(torch.sigmoid(gaussians.opacities).mean()):.2f}, "
+                  f"{len(gaussians.means):,} Gaussians", flush=True)
         optimiser.zero_grad(set_to_none=True)
+        if exposure_optimiser is not None:
+            exposure_optimiser.zero_grad(set_to_none=True)
+        if pose_optimiser is not None:
+            pose_optimiser.zero_grad(set_to_none=True)
         loss.backward()
         if densifying:
             with torch.no_grad():
@@ -848,6 +947,12 @@ def main() -> None:
                     extent = radii.max(-1).values if radii.dim() == 2 else radii
                     biggest = torch.maximum(biggest, extent.float())
         optimiser.step()
+        if exposure_optimiser is not None and exposure.grad is not None:
+            exposure_optimiser.step()
+        if pose_optimiser is not None and pose_delta.grad is not None:
+            pose_optimiser.step()
+        if pose_delta is not None:
+            views.viewmats = views.viewmats.detach()      # trimming and densification read poses without the graph
         if a.trim_every and (step + 1) % a.trim_every == 0 and step + 1 < a.iterations:
             grown['trimmed'] = grown.get('trimmed', 0) + trim(gaussians, optimiser, views, a.trim_views)
             accum = torch.zeros(len(gaussians.means), device=device)
@@ -868,6 +973,20 @@ def main() -> None:
             grown['opacity_resets'] += 1
     trained = time.time() - started - setup
     a.output_dir.mkdir(parents=True, exist_ok=True)
+    pose_report = None
+    if pose_delta is not None:
+        with torch.no_grad():
+            views.viewmats = refined_viewmats(base_viewmats, pose_delta, views.radius)
+            final = views.viewmats.cpu().numpy().astype(np.float64)
+            before = base_viewmats.cpu().numpy().astype(np.float64)
+        trajectory = a.trajectory or a.model.parent / 'export/trajectory.csv'
+        write_refined_cameras(a.model, trajectory, views.numbers, final, a.output_dir / 'poses')
+        centre = lambda m: -np.einsum('nji,nj->ni', m[:, :3, :3], m[:, :3, 3])
+        moved = np.linalg.norm(centre(final) - centre(before), axis=1)
+        turned = np.degrees(np.arccos(np.clip((np.einsum('nij,nij->n', final[:, :3, :3], before[:, :3, :3]) - 1) / 2, -1, 1)))
+        pose_report = {'from': a.pose_from, 'lr': a.pose_lr, 'centre_shift_median': float(np.median(moved)),
+                       'centre_shift_max': float(moved.max()), 'rotation_deg_median': float(np.median(turned)),
+                       'rotation_deg_max': float(turned.max()), 'radius': views.radius}
     with torch.no_grad():
         for index, number in enumerate(views.numbers):
             depth = gaussians.depth_only(views, index, export=True)
@@ -892,7 +1011,11 @@ def main() -> None:
                'prior_gate_means': {n: float(priors.static[k][priors.depth[k] > 0].mean()) for k, n in enumerate(priors.names)}
                if priors is not None else {},
                'iterations': a.iterations, 'setup_s': setup, 'train_s': trained, 'export_s': time.time() - started - setup - trained,
-               'weights': {'normal': a.normal_weight, 'geometric': a.geo_weight, 'ncc': a.ncc_weight}, 'frames': len(views.numbers)}
+               'weights': {'normal': a.normal_weight, 'geometric': a.geo_weight, 'ncc': a.ncc_weight}, 'frames': len(views.numbers),
+               'poses': pose_report,
+               'exposure': None if exposure is None else {'from': a.exposure_from,
+                                                          'gain_range': [float(torch.exp(exposure[:, 0]).min()), float(torch.exp(exposure[:, 0]).max())],
+                                                          'offset_range': [float(exposure[:, 1].min()), float(exposure[:, 1].max())]}}
     (a.output_dir / 'hybrid_depth.json').write_text(json.dumps(summary, indent=2) + '\n')
     print(json.dumps(summary, indent=2))
 

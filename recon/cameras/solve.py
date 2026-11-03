@@ -4,7 +4,9 @@
 Frames of a prepared sequence are matched against their sequential neighbours
 (or every pair). Cameras are fixed from --per-frame-intrinsics when given;
 otherwise one shared SIMPLE_PINHOLE focal length is estimated, optionally
-refined per frame.
+refined per frame. With --camera-model radial (radial1) the mapper also estimates the lens's radial distortion (k1, k2; k1),
+then the frames, full-resolution photos and masks are undistorted into --lens-output and the model is converted
+to a pinhole one with undistorted observations (recon.cameras.lens), before the per-frame focal step.
 """
 from __future__ import annotations
 import argparse
@@ -41,6 +43,34 @@ def gpu_lock(path: Path | None):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def remove_lens(args, registered: Path, image_dir: Path, feature_scale: float, executable: str, env: dict) -> Path:
+    """Undistort the sequence and the model the radial mapper solved; returns the pinhole text model."""
+    import cv2
+    from recon.cameras.lens import resize_image_dir, undistort_image_dir, undistort_model
+    radial = args.output / 'radial_txt'
+    radial.mkdir()
+    subprocess.run([executable, 'model_converter', '--input_path', str(registered), '--output_path', str(radial),
+                    '--output_type', 'TXT'], check=True, env=env)
+    lens = undistort_model(radial, args.output / 'undistorted_txt')
+    ratio, new_ratio = lens['focal'] / lens['width'], lens['undistorted_focal'] / lens['width']
+    out = args.lens_output
+    with spinner(f"Undistorting the sequence (k1 {lens['k1']:+.4f}, k2 {lens['k2']:+.4f})"):
+        if args.feature_frames is not None:
+            # Undistort at full resolution, then resize: the working frames are resampled once, as without a lens.
+            undistort_image_dir(args.feature_frames, out / 'image', ratio, new_ratio, lens['k1'], lens['k2'])
+            height, width = cv2.imread(str(sorted(image_dir.glob('*.png'))[0]), cv2.IMREAD_UNCHANGED).shape[:2]
+            resize_image_dir(out / 'image', out / 'frames', width, height)
+        else:
+            undistort_image_dir(image_dir, out / 'frames', ratio, new_ratio, lens['k1'], lens['k2'])
+        if args.masks is not None:
+            undistort_image_dir(args.masks, out / 'masks', ratio, new_ratio, lens['k1'], lens['k2'], nearest=True)
+        for name in ('sequence.json', 'calibration.json'):
+            if (args.sequence / name).is_file():
+                (out / name).write_text((args.sequence / name).read_text())
+    (out / 'lens.json').write_text(json.dumps({**lens, 'feature_scale': feature_scale}, indent=2) + '\n')
+    return args.output / 'undistorted_txt'
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sequence', type=Path, required=True,
@@ -50,7 +80,10 @@ def main() -> None:
     parser.add_argument('--normalize-depth', type=float,
                         help='Rescale the model so the median scene depth is this many map units '
                              '(for captures of unknown scale)')
-    parser.add_argument('--camera-model', choices=('simple_pinhole', 'pinhole'), default='simple_pinhole',
+    parser.add_argument('--lens-output', type=Path,
+                        help='With --camera-model radial: where the undistorted sequence is written (frames, image, masks)')
+    parser.add_argument('--masks', type=Path, help='With --camera-model radial: masks to undistort alongside the frames')
+    parser.add_argument('--camera-model', choices=('simple_pinhole', 'pinhole', 'radial', 'radial1'), default='simple_pinhole',
                         help='One focal length, or separate x and y focal lengths')
     parser.add_argument('--refine-principal-point', action='store_true',
                         help='Also estimate the principal point (otherwise fixed at the image centre)')
@@ -88,6 +121,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.per_frame_intrinsics is not None and args.calibration is None:
         parser.error('--per-frame-intrinsics needs --calibration')
+    if args.camera_model in ('radial', 'radial1') and (args.lens_output is None or args.per_frame_intrinsics is not None
+                                          or args.init_cameras is not None):
+        parser.error('--camera-model radial needs --lens-output and estimated cameras')
     if args.max_keypoints < 256:
         parser.error('--max-keypoints must be at least 256')
     if (args.output / 'database.db').exists():
@@ -181,7 +217,7 @@ def main() -> None:
                         '--Mapper.ba_refine_focal_length', refine_focal,
                         '--Mapper.ba_refine_principal_point',
                         '1' if args.refine_principal_point and refine_focal == '1' else '0',
-                        '--Mapper.ba_refine_extra_params', '0',
+                        '--Mapper.ba_refine_extra_params', '1' if args.camera_model in ('radial', 'radial1') else '0',
                         # Global BA after 40% growth instead of 10%: 29% less mapper
                         # time over the 18 MobileBrick scenes, same pose accuracy.
                         '--Mapper.ba_global_images_ratio', '1.4',
@@ -194,6 +230,8 @@ def main() -> None:
         if not models:
             raise RuntimeError('COLMAP registered no model; see mapper.log')
         registered = models[0]
+    if args.camera_model in ('radial', 'radial1'):
+        registered = remove_lens(args, registered, image_dir, feature_scale, executable, env)
     if args.per_frame_focal and refine_focal == '1' and not (args.init_cameras is not None and args.init_rounds == 0):
         shared = args.output / 'shared_focal_txt'
         shared.mkdir()

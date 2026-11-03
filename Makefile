@@ -11,7 +11,9 @@ SCENE ?= london_bus
 # DTU: DATA=runs/real/dtu_dataset SEQ_ROOT=runs/real/dtu_benchmark SCENE=scan24
 DATA ?= runs/real/mobilebrick_dataset/test
 SEQ_ROOT ?= runs/real/mobilebrick_benchmark
-SEQ := $(SEQ_ROOT)/$(SCENE)
+SRC_SEQ := $(SEQ_ROOT)/$(SCENE)
+# The sequence every stage after the cameras reads: the prepared one, or with LENS=radial its undistorted copy.
+SEQ = $(if $(LENS),$(RUN)/lens,$(SRC_SEQ))
 # Inputs are RGB frames plus object masks; everything else is estimated.
 # Poses are solved on the full-resolution originals with keypoints from two
 # scales (fine detail where it is distinctive, coarse where it repeats, e.g.
@@ -25,6 +27,10 @@ MAX_KEYPOINTS ?= 2048
 FEATURES ?= superpoint
 # Estimated camera: simple_pinhole (one focal) or pinhole (separate x and y focal lengths).
 CAMERA_MODEL ?= simple_pinhole
+# LENS=radial (k1, k2) or radial1 (k1 only): the camera solve also estimates the lens's radial distortion, then undistorts the frames,
+# photos and masks into $(RUN)/lens, which every later stage reads (recon.cameras.lens; kept, not pruned).
+LENS ?=
+LENS_ARGS = $(if $(LENS),--camera-model $(LENS) --lens-output $(RUN)/lens --masks $(MASKS),--camera-model $(CAMERA_MODEL))
 # Where cameras come from: colmap (incremental mapping, default); omega (VGGT-Omega's one-pass cameras, kept
 # fixed while COLMAP triangulates our matches); omega_ba (Omega's cameras, then CAMERA_ROUNDS rounds of bundle
 # adjustment and re-triangulation, replacing incremental mapping: same optimum as colmap, quicker on long
@@ -36,7 +42,7 @@ CAMERAS_ARG = $(if $(filter omega,$(CAMERAS)),--init-cameras $(FEEDFORWARD_CAMER
 # estimate: one shared focal length from the images. dataset: the dataset's
 # per-frame intrinsics, for comparison only.
 INTRINSICS ?= estimate
-INTRINSICS_ARG := $(if $(filter dataset,$(INTRINSICS)),--calibration $(SEQ)/calibration.json --per-frame-intrinsics $(DATA)/$(SCENE)/intrinsic,)
+INTRINSICS_ARG := $(if $(filter dataset,$(INTRINSICS)),--calibration $(SRC_SEQ)/calibration.json --per-frame-intrinsics $(DATA)/$(SCENE)/intrinsic,)
 # Each frame's focal length is estimated from the images (phone lenses refocus
 # during capture). PER_FRAME_FOCAL= (empty) keeps one shared focal instead,
 # which suits fixed-focus cameras such as DTU's.
@@ -70,7 +76,9 @@ WORK := $(RUN)/work
 MESHES := $(RUN)/mesh
 METRICS := $(RUN)/metrics
 POSE := $(RUN)/poses
-MASKS ?= $(if $(wildcard $(SEQ)/sam_hq/masks/00000000.png),$(SEQ)/sam_hq/masks,$(SEQ)/masks)
+MASKS ?= $(if $(wildcard $(SRC_SEQ)/sam_hq/masks/00000000.png),$(SRC_SEQ)/sam_hq/masks,$(SRC_SEQ)/masks)
+# Masks on the working sequence's pixels (MASKS stays the source, for the solve and recursive makes).
+DMASKS = $(if $(LENS),$(RUN)/lens/masks,$(MASKS))
 MOGE_CHECKPOINT ?=
 VGGT_CHECKPOINT_DIR ?=
 VGGT_WINDOW ?= 16
@@ -137,7 +145,7 @@ DA3_RES ?= 756
 GROUNDING_REGIONS ?= 1
 GROUNDING_ARG = --grounding-regions $(GROUNDING_REGIONS)
 DA3_ARGS ?=
-FUSION_IMAGES ?= $(DATA)/$(SCENE)/image
+FUSION_IMAGES ?= $(if $(LENS),$(RUN)/lens/image,$(DATA)/$(SCENE)/image)
 DA3_DEPTH := $(DEPTH_ROOT)/da3
 # Models (MoGe, VGGT, DA3, VGGT-Omega) read the original photos, not the downsized working frames; they
 # resize internally, and their depth comes back on the working grid. MODEL_IMAGES= uses the working frames.
@@ -342,8 +350,8 @@ download:
 
 $(DATA)/$(SCENE)/image: download
 
-prepare: $(SEQ)/sequence.json
-$(SEQ)/sequence.json: $(DATA)/$(SCENE)/image
+prepare: $(SRC_SEQ)/sequence.json
+$(SRC_SEQ)/sequence.json: $(DATA)/$(SCENE)/image
 	$(if $(IS_DTU),@echo 'DTU is prepared once with: make prepare-dtu' && false,$(PYTHON) -m recon.inputs.mobilebrick.prepare --source $(DATA) --output $(SEQ_ROOT))
 
 # DTU (NeuS/IDR release, reference scans and evaluation masks) under DTU_SOURCE.
@@ -354,13 +362,13 @@ prepare-dtu:
 	ln -sfn $(abspath $(DTU_SOURCE)/converted) runs/real/dtu_dataset
 
 poses: $(TRAJECTORY) $(LANDMARKS)
-$(FEEDFORWARD_CAMERAS)/summary.json: $(SEQ)/sequence.json
+$(FEEDFORWARD_CAMERAS)/summary.json: $(SRC_SEQ)/sequence.json
 	@$(call stage,Feed-forward cameras)
-	$(Q)$(GPU) env HF_HUB_OFFLINE=1 $(PYTHON) -m recon.cameras.feedforward $(SEQ) $(MODEL_IMAGES_ARG) --output $(FEEDFORWARD_CAMERAS)
+	$(Q)$(GPU) env HF_HUB_OFFLINE=1 $(PYTHON) -m recon.cameras.feedforward $(SRC_SEQ) $(MODEL_IMAGES_ARG) --output $(FEEDFORWARD_CAMERAS)
 
-$(POSE)/summary.json: $(SEQ)/sequence.json $(if $(filter colmap,$(CAMERAS)),,$(FEEDFORWARD_CAMERAS)/summary.json)
+$(POSE)/summary.json: $(SRC_SEQ)/sequence.json $(if $(filter colmap,$(CAMERAS)),,$(FEEDFORWARD_CAMERAS)/summary.json)
 	@$(call stage,Camera poses)
-	$(Q)$(PYTHON) -m recon.cameras.solve --gpu-lock $(GPU_LOCK) $(CAMERAS_ARG) --sequence $(SEQ) $(INTRINSICS_ARG) --output $(POSE) --colmap $(COLMAP) --features $(FEATURES) --camera-model $(CAMERA_MODEL) --max-keypoints $(MAX_KEYPOINTS) $(if $(FEATURE_FRAMES),--feature-frames $(FEATURE_FRAMES) --scales $(FEATURE_SCALES),) $(if $(PER_FRAME_FOCAL),--per-frame-focal,) $(if $(LOOP_PAIRS),--loop,) --pairs $(PAIRS) $(if $(REFINE_PP),--refine-principal-point,) $(if $(NORMALIZE_DEPTH),--normalize-depth $(NORMALIZE_DEPTH),)
+	$(Q)$(PYTHON) -m recon.cameras.solve --gpu-lock $(GPU_LOCK) $(CAMERAS_ARG) --sequence $(SRC_SEQ) $(INTRINSICS_ARG) --output $(POSE) --colmap $(COLMAP) --features $(FEATURES) $(LENS_ARGS) --max-keypoints $(MAX_KEYPOINTS) $(if $(FEATURE_FRAMES),--feature-frames $(FEATURE_FRAMES) --scales $(FEATURE_SCALES),) $(if $(PER_FRAME_FOCAL),--per-frame-focal,) $(if $(LOOP_PAIRS),--loop,) --pairs $(PAIRS) $(if $(REFINE_PP),--refine-principal-point,) $(if $(NORMALIZE_DEPTH),--normalize-depth $(NORMALIZE_DEPTH),)
 
 
 $(TRAJECTORY): $(POSE)/summary.json
@@ -383,7 +391,7 @@ $(FINAL_SCENE): $(MESHES)/%.ply: $(WORK)/%.ply
 
 $(HYBRID_DEPTH)/hybrid_depth.json: $(SCENE_DEPTH)/moge_inference.json $(PRIMARY_SUMMARY)
 	@$(call stage,Combining depth)
-	$(Q)$(PYTHON) -m recon.depth.combine --scene-depth-dir $(SCENE_DEPTH) --object-depth-dir $(PRIMARY_DEPTH) --object-depth-kind grounded --masks-dir $(MASKS) --output-dir $(HYBRID_DEPTH)
+	$(Q)$(PYTHON) -m recon.depth.combine --scene-depth-dir $(SCENE_DEPTH) --object-depth-dir $(PRIMARY_DEPTH) --object-depth-kind grounded --masks-dir $(DMASKS) --output-dir $(HYBRID_DEPTH)
 
 # The depth models: MoGe (raw and scene grounding), VGGT and DA3. With DEPTH_BATCH (the default) they run as
 # jobs in one process (recon.depth.batch), each model loaded once and dropped when no queued job needs it, so
@@ -426,7 +434,7 @@ depth-jobs:
 
 $(OMEGA_DEPTH)/candidate.json: $(POSE)/summary.json recon/depth/multiview/omega.py
 	@$(call stage,VGGT-Omega depth)
-	$(Q)$(GPU) $(PYTHON) -m recon.depth.multiview.omega $(SEQ) --colmap-model $(MODEL) $(MODEL_IMAGES_ARG) --masks-dir $(MASKS) --output-dir $(OMEGA_DEPTH) --checkpoint $(OMEGA_CHECKPOINT) --resolution $(OMEGA_RES) --resize-mode $(OMEGA_RESIZE_MODE) --window $(OMEGA_WINDOW) --step $(OMEGA_STEP) $(GROUNDING_ARG)
+	$(Q)$(GPU) $(PYTHON) -m recon.depth.multiview.omega $(SEQ) --colmap-model $(MODEL) $(MODEL_IMAGES_ARG) --masks-dir $(DMASKS) --output-dir $(OMEGA_DEPTH) --checkpoint $(OMEGA_CHECKPOINT) --resolution $(OMEGA_RES) --resize-mode $(OMEGA_RESIZE_MODE) --window $(OMEGA_WINDOW) --step $(OMEGA_STEP) $(GROUNDING_ARG)
 
 $(PATCHMATCH_DEPTH)/candidate.json: $(POSE)/summary.json recon/depth/multiview/patchmatch.py
 	@$(call stage,PatchMatch depth)
@@ -434,11 +442,11 @@ $(PATCHMATCH_DEPTH)/candidate.json: $(POSE)/summary.json recon/depth/multiview/p
 
 $(FUSED_DEPTH)/hybrid_depth.json: $(HYBRID_DEPTH)/hybrid_depth.json $(DA3_DEPTH)/candidate.json $(OMEGA_DEP) $(PATCHMATCH_DEP) recon/depth/fusion/filter.py
 	@$(call stage,Photometric fusion)
-	$(Q)$(GPU) $(PYTHON) -m recon.depth.fusion.filter --model $(MODEL) --masks-dir $(MASKS) --base-depth $(HYBRID_DEPTH) --images $(FUSION_IMAGES) --candidate $(DEPTH_MODEL) $(PRIMARY_DEPTH) 0 --candidate da3 $(DA3_DEPTH) 0 $(OMEGA_CANDIDATE) $(PATCHMATCH_CANDIDATE) --output-dir $(FUSED_DEPTH) $(FUSION_ARGS)
+	$(Q)$(GPU) $(PYTHON) -m recon.depth.fusion.filter --model $(MODEL) --masks-dir $(DMASKS) --base-depth $(HYBRID_DEPTH) --images $(FUSION_IMAGES) --candidate $(DEPTH_MODEL) $(PRIMARY_DEPTH) 0 --candidate da3 $(DA3_DEPTH) 0 $(OMEGA_CANDIDATE) $(PATCHMATCH_CANDIDATE) --output-dir $(FUSED_DEPTH) $(FUSION_ARGS)
 
 $(REFINED_FUSED_DEPTH)/hybrid_depth.json: $(REFINE_INPUT)/hybrid_depth.json recon/depth/fusion/refine.py
 	@$(call stage,Photometric refinement)
-	$(Q)$(GPU) $(PYTHON) -m recon.depth.fusion.refine --model $(MODEL) --masks-dir $(MASKS) --depth-dir $(REFINE_INPUT) --images $(FUSION_IMAGES) --output-dir $(REFINED_FUSED_DEPTH) --passes $(REFINE_PASSES)
+	$(Q)$(GPU) $(PYTHON) -m recon.depth.fusion.refine --model $(MODEL) --masks-dir $(DMASKS) --depth-dir $(REFINE_INPUT) --images $(FUSION_IMAGES) --output-dir $(REFINED_FUSED_DEPTH) --passes $(REFINE_PASSES)
 
 $(GEOMETRIC_DEPTH)/hybrid_depth.json: $(PRE_GEOMETRIC_DEPTH)/hybrid_depth.json recon/depth/multiview/patchmatch.py
 	@$(call stage,PatchMatch geometric refinement)
@@ -454,11 +462,11 @@ $(ADAPTED_DA3_DEPTH)/candidate.json: $(DA3_HEAD)
 
 $(ADAPTED_HYBRID_DEPTH)/hybrid_depth.json: $(ADAPTED_DA3_DEPTH)/candidate.json
 	@$(call stage,Combining depth (adapted))
-	$(Q)$(PYTHON) -m recon.depth.combine --scene-depth-dir $(SCENE_DEPTH) --object-depth-dir $(ADAPTED_DA3_DEPTH) --object-depth-kind grounded --masks-dir $(MASKS) --output-dir $(ADAPTED_HYBRID_DEPTH)
+	$(Q)$(PYTHON) -m recon.depth.combine --scene-depth-dir $(SCENE_DEPTH) --object-depth-dir $(ADAPTED_DA3_DEPTH) --object-depth-kind grounded --masks-dir $(DMASKS) --output-dir $(ADAPTED_HYBRID_DEPTH)
 
 $(ADAPTED_REFINED_DEPTH)/hybrid_depth.json: $(ADAPTED_HYBRID_DEPTH)/hybrid_depth.json recon/depth/fusion/refine.py
 	@$(call stage,Photometric refinement (adapted))
-	$(Q)$(GPU) $(PYTHON) -m recon.depth.fusion.refine --model $(MODEL) --masks-dir $(MASKS) --depth-dir $(ADAPTED_HYBRID_DEPTH) --images $(FUSION_IMAGES) --output-dir $(ADAPTED_REFINED_DEPTH) --passes $(REFINE_PASSES)
+	$(Q)$(GPU) $(PYTHON) -m recon.depth.fusion.refine --model $(MODEL) --masks-dir $(DMASKS) --depth-dir $(ADAPTED_HYBRID_DEPTH) --images $(FUSION_IMAGES) --output-dir $(ADAPTED_REFINED_DEPTH) --passes $(REFINE_PASSES)
 
 $(CONSISTENT_DEPTH)/consistency.json: $(OBJECT_DEPTH_INPUT)/hybrid_depth.json $(TRAJECTORY)
 	@$(call stage,Cross-view depth check)
@@ -474,7 +482,7 @@ $(WEIGHTED_OBJECT_MESH): $(CONSISTENT_DEPTH)/consistency.json $(WEIGHTED_LANDMAR
 
 $(OBJECT_MESH): $(OBJECT_SOURCE_MESH) $(LANDMARKS)
 	@$(call stage,Object extraction)
-	$(Q)$(PYTHON) -m recon.surface.object $(OBJECT_SOURCE_MESH) --bounds-cloud $(LANDMARKS) --masks-dir $(MASKS) --depth-dir $(OBJECT_DEPTH_INPUT) --trajectory $(TRAJECTORY) --model $(MODEL) --output $@ --min-ratio $(VGGT_MASK_VOTE) --min-component-support $(OBJECT_SUPPORT) --edge-band $(OBJECT_EDGE_BAND)
+	$(Q)$(PYTHON) -m recon.surface.object $(OBJECT_SOURCE_MESH) --bounds-cloud $(LANDMARKS) --masks-dir $(DMASKS) --depth-dir $(OBJECT_DEPTH_INPUT) --trajectory $(TRAJECTORY) --model $(MODEL) --output $@ --min-ratio $(VGGT_MASK_VOTE) --min-component-support $(OBJECT_SUPPORT) --edge-band $(OBJECT_EDGE_BAND)
 
 $(CLEAN_MESH): $(OBJECT_MESH)
 	@$(call stage,Mesh cleanup)
@@ -491,7 +499,7 @@ endif
 
 $(SCENE_POINTS) $(OBJECT_POINTS) &: $(CONSISTENT_DEPTH)/consistency.json $(TRAJECTORY) $(LANDMARKS) recon/surface/points.py
 	@$(call stage,Point clouds)
-	$(Q)$(GPU) $(PYTHON) -m recon.surface.points $(SEQ) --model $(MODEL) --trajectory $(TRAJECTORY) --depth-dir $(CONSISTENT_DEPTH) --vote-depth-dir $(OBJECT_DEPTH_INPUT) --masks-dir $(MASKS) --bounds-cloud $(LANDMARKS) --scene-output $(SCENE_POINTS) --object-output $(OBJECT_POINTS) --min-ratio $(VGGT_MASK_VOTE)
+	$(Q)$(GPU) $(PYTHON) -m recon.surface.points $(SEQ) --model $(MODEL) --trajectory $(TRAJECTORY) --depth-dir $(CONSISTENT_DEPTH) --vote-depth-dir $(OBJECT_DEPTH_INPUT) --masks-dir $(DMASKS) --bounds-cloud $(LANDMARKS) --scene-output $(SCENE_POINTS) --object-output $(OBJECT_POINTS) --min-ratio $(VGGT_MASK_VOTE)
 
 $(TEXTURED_MESH): $(FINAL_MESH) recon/surface/texture.py
 	@$(call stage,Texture)
@@ -569,7 +577,7 @@ asset: $(ASSET_GLB)
 # Scene-first: reconstruct with no masks (white ones, OBJECT_TSDF=scene), then cut the object out of the
 # scene mesh with the real masks as supervision for a closed-form per-Gaussian labelling
 # (recon.surface.segment). SEGMENT_MASKS must be the real object masks, not the sequence's own.
-SEGMENT_MASKS ?= $(MASKS)
+SEGMENT_MASKS ?= $(DMASKS)
 SEGMENT_ARGS ?=
 SEGMENTED_MESH := $(MESHES)/object_segmented.ply
 $(SEGMENTED_MESH): $(FINAL_MESH) $(GAUSSIAN_PLY) recon/surface/segment.py
@@ -602,7 +610,7 @@ evaluate: $(FINAL_MESH)
 
 refine-masks:
 	@test -n "$(TRACKED_MASKS)" || { echo 'Set TRACKED_MASKS=/path/to/tracked/masks'; exit 1; }
-	$(PYTHON) -m recon.masks.sam_hq $(SEQ) --input-masks $(TRACKED_MASKS) --output-masks $(SEQ)/sam_hq/masks --checkpoint runs/models/sam_hq/sam_hq_vit_b.pth
+	$(PYTHON) -m recon.masks.sam_hq $(SRC_SEQ) --input-masks $(TRACKED_MASKS) --output-masks $(SRC_SEQ)/sam_hq/masks --checkpoint runs/models/sam_hq/sam_hq_vit_b.pth
 
 # The default pipeline on every scene with supplied masks; one log per scene under
 # BENCH_ROOT. DTU (DATA=runs/real/dtu_dataset ...) is scored by chamfer.

@@ -19,6 +19,8 @@ from recon.common.progress import bar
 
 SIMPLE_PINHOLE = 0
 PINHOLE = 1
+SIMPLE_RADIAL = 2
+RADIAL = 3
 
 
 
@@ -50,12 +52,14 @@ def create_database(database: Path, colmap: Path, names: list[str],
     """Create a COLMAP database with one shared camera at COLMAP's default prior.
 
     simple_pinhole has one focal length; pinhole has separate x and y focal lengths
-    (non-square pixels, as on DTU's camera)."""
+    (non-square pixels, as on DTU's camera); radial is one focal plus k1, k2, radial1 one focal plus k1
+    (recon.cameras.lens)."""
     subprocess.run([str(colmap), 'database_creator', '--database_path', str(database)],
                    check=True, stdout=subprocess.DEVNULL)
     focal = 1.2 * max(width, height)
-    model_id = {'simple_pinhole': SIMPLE_PINHOLE, 'pinhole': PINHOLE}[model]
-    params = np.array([focal] * (1 + model_id) + [width / 2, height / 2], dtype='<f8')
+    model_id = {'simple_pinhole': SIMPLE_PINHOLE, 'pinhole': PINHOLE, 'radial': RADIAL, 'radial1': SIMPLE_RADIAL}[model]
+    focals = [focal, focal] if model == 'pinhole' else [focal]
+    params = np.array(focals + [width / 2, height / 2] + {'radial': [0., 0.], 'radial1': [0.]}.get(model, []), dtype='<f8')
     with sqlite3.connect(database) as connection:
         connection.execute(
             'INSERT INTO cameras(camera_id, model, width, height, params, prior_focal_length) '

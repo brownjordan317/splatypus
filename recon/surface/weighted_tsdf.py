@@ -45,10 +45,47 @@ from recon.common.progress import bar, done
 from recon.depth.fusion.photometric import camera_normals
 from recon.surface.tsdf import depth_validity
 
+# Above this many voxels the landmark box is bounded by the masks too. Every MobileBrick grid is far below
+# (the largest, castle, 53 M), so ordinary runs are unchanged; it catches boxes inflated by stray landmarks.
+HULL_VOXELS = 100e6
+
 
 def object_box(landmarks: Path, margin: float) -> tuple[np.ndarray, np.ndarray]:
     points = np.asarray(o3d.io.read_point_cloud(str(landmarks)).points)
     return np.quantile(points, .001, 0) - margin, np.quantile(points, .999, 0) + margin
+
+
+def hull_box(sequence: Path, intrinsics: dict, frames: list, margin: float, cells: int = 192,
+             share: float = .9, grow: int = 15) -> tuple[np.ndarray, np.ndarray] | None:
+    """The object's box from its masks alone (a coarse visual hull), for when the landmarks cannot give one.
+
+    A cells^3 grid, a cube three times the cameras' widest spread, keeps the points that most frames (over half) see in front of them
+    and inside the image, and that fall inside the dilated mask in at least share of those; None if none do."""
+    centres = np.array([-rotation.T @ translation for _, rotation, translation, _ in frames])
+    middle, spread = (centres.min(0) + centres.max(0)) / 2, (centres.max(0) - centres.min(0)).max()
+    low, high = middle - 1.5 * spread, middle + 1.5 * spread       # the object may lie below every camera
+    axes = [np.linspace(lo, hi, cells) for lo, hi in zip(low, high)]
+    points = np.stack(np.meshgrid(*axes, indexing='ij'), -1).reshape(-1, 3)
+    seen, inside = np.zeros(len(points), np.int32), np.zeros(len(points), np.int32)
+    kernel = np.ones((2 * grow + 1,) * 2, np.uint8)
+    for number, rotation, translation, _ in frames:
+        mask = cv2.imread(str(sequence / 'masks' / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE)
+        if mask is None:
+            continue
+        mask = cv2.dilate((mask > 127).astype(np.uint8), kernel) > 0
+        camera = points @ rotation.T + translation
+        K = intrinsics[number]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            u = np.round(K[0, 0] * camera[:, 0] / camera[:, 2] + K[0, 2])
+            v = np.round(K[1, 1] * camera[:, 1] / camera[:, 2] + K[1, 2])
+        visible = (camera[:, 2] > 0) & (u >= 0) & (v >= 0) & (u < mask.shape[1]) & (v < mask.shape[0])
+        seen += visible
+        inside[visible] += mask[v[visible].astype(int), u[visible].astype(int)]
+    kept = points[(seen > len(frames) / 2) & (inside >= share * seen)]
+    if not len(kept):
+        return None
+    step = (high - low) / (cells - 1)
+    return kept.min(0) - step - margin, kept.max(0) + step + margin
 
 
 def real_surface(tsdf, views, shape, low, voxel, min_views):
@@ -124,6 +161,13 @@ def main() -> None:
     intrinsics, _, frames = parse_model(a.model)
     low, high = object_box(a.landmarks, a.margin)
     shape = np.ceil((high - low) / a.voxel).astype(int) + 1
+    if np.prod(shape) > HULL_VOXELS:
+        # Landmarks on the floor and few on a plain object blow the box up; take it from the masks instead.
+        hull = hull_box(a.sequence, intrinsics, frames, a.margin)
+        if hull is not None:
+            low, high = np.maximum(low, hull[0]), np.minimum(high, hull[1])
+            shape = np.ceil((high - low) / a.voxel).astype(int) + 1
+            print(f'Landmark box over {HULL_VOXELS / 1e6:.0f} M voxels; bounded by the masks to {shape}')
     if np.prod(shape) > 400e6:
         p.error(f'Grid {shape} too large; raise --voxel')
     axes = [torch.arange(n, device=device, dtype=torch.float32) * a.voxel + float(o) for n, o in zip(shape, low)]

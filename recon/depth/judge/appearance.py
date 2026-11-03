@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""What the surface looks like, for the learned judge: DINOv2 features of the full-resolution photo.
+"""What the surface looks like, for the learned judge: DINOv3 features of the full-resolution photo.
 
 Which depth source fails where depends on the material (dark, glossy and transparent surface defeat the
-models in different ways), which a few colour channels cannot tell. Each photo goes through DINOv2
-ViT-L/14 at its own resolution (resized by at most 13 px to a multiple of the patch), and the patch
-features are projected onto APPEARANCE principal components fitted on training-split photos only. The
-judge samples them onto its evidence grid (recon.depth.judge.train.load_frame).
+models in different ways), which a few colour channels cannot tell. Each photo goes through DINOv3's
+ViT-L/16 (distilled from the 7B model) at its own resolution (resized by less than a patch to a multiple
+of it), and the patch features are projected onto APPEARANCE principal components fitted on
+training-split photos only. The judge samples them onto its evidence grid
+(recon.depth.judge.train.load_frame). DINOv2's ViT-L/14 was tried first and gave the judge nothing
+(2026-10-30, docs/PIPELINE.md); DINOv3, whose headline gain is its dense features, did.
 
-DINOv2: M. Oquab et al., "DINOv2: Learning Robust Visual Features without Supervision", TMLR 2024;
-code and weights Apache-2.0 (github.com/facebookresearch/dinov2), loaded from the local torch hub cache.
+DINOv3: O. Siméoni et al., "DINOv3", 2025; weights under the DINOv3 License (commercial use allowed;
+acknowledge in publications, redistribute under the same terms, no military or sanctioned uses),
+through timm (Apache-2.0) from the local Hugging Face cache.
 
   fit    sample patch features from the training sets' photos and save the projection (.npz);
-  write  write <frame>_appearance.npy (APPEARANCE, th, tw) fp16 into judge-data folders, and link each
-         folder's photos as photos/ for the judge's full-resolution colour branch.
+  write  write <frame>_appearance_dinov3.npy (APPEARANCE, th, tw) fp16 into judge-data folders, and link
+         each folder's photos as photos/ for the judge's full-resolution photo branch.
 """
 from __future__ import annotations
 
@@ -27,13 +30,15 @@ import torch
 from recon.common.progress import bar, done
 
 APPEARANCE = 64
-PATCH = 14
-HUB = Path.home() / '.cache/torch/hub/facebookresearch_dinov2_main'
+PATCH = 16
+SUFFIX = '_appearance_dinov3'
 MEAN, STD = np.array([.485, .456, .406], np.float32), np.array([.229, .224, .225], np.float32)
 
 
 def load_backbone(device: str) -> torch.nn.Module:
-    return torch.hub.load(str(HUB), 'dinov2_vitl14', source='local').to(device).eval()
+    import timm
+    model = timm.create_model('vit_large_patch16_dinov3.lvd1689m', pretrained=True, dynamic_img_size=True)
+    return model.to(device).eval()
 
 
 def photo_files(directory: Path) -> dict[int, Path]:
@@ -44,13 +49,13 @@ def photo_files(directory: Path) -> dict[int, Path]:
 
 @torch.no_grad()
 def patch_features(backbone: torch.nn.Module, photo: np.ndarray, device: str) -> torch.Tensor:
-    """DINOv2 patch features (1024, th, tw) of one full-resolution BGR photo."""
+    """Patch features (1024, th, tw) of one full-resolution BGR photo."""
     height, width = photo.shape[:2]
     size = (width // PATCH * PATCH, height // PATCH * PATCH)
     rgb = cv2.cvtColor(cv2.resize(photo, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
     x = torch.from_numpy((rgb.astype(np.float32) / 255 - MEAN) / STD).permute(2, 0, 1)[None].to(device)
     with torch.autocast('cuda', torch.bfloat16):
-        tokens = backbone.forward_features(x)['x_norm_patchtokens'][0].float()
+        tokens = backbone.forward_features(x)[0, backbone.num_prefix_tokens:].float()
     return tokens.T.reshape(-1, size[1] // PATCH, size[0] // PATCH)
 
 
@@ -107,7 +112,7 @@ def main() -> None:
             link.symlink_to(directory)
         files = photo_files(directory)
         for number in json.loads((folder / 'meta.json').read_text())['frames']:
-            out = folder / f'{number:08d}_appearance.npy'
+            out = folder / f'{number:08d}{SUFFIX}.npy'
             if not out.is_file():
                 np.save(out, project(patch_features(backbone, cv2.imread(str(files[number])), a.device), projection))
     done(f'Appearance written for {len(folders)} sets')

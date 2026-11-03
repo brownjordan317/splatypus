@@ -2,8 +2,8 @@
 
 This file records code in `recon/` that was adapted from other projects, with
 the licence notices those projects require. Libraries and models that are only
-called (COLMAP, LightGlue, SuperPoint, ALIKED, MoGe, VGGT, DINOv2, SAM-HQ, BiRefNet, 2DGS, Open3D, PyTorch,
-gsplat, libigl, xatlas, scikit-image, SciPy) keep
+called (COLMAP, LightGlue, SuperPoint, ALIKED, MoGe, VGGT, DINOv3 (through timm), SAM-HQ, BiRefNet, 2DGS, Open3D, PyTorch,
+gsplat, libigl, xatlas, scikit-image, SciPy, and TRELLIS (MIT; J. Xiang et al., CVPR 2025) for the fill experiment) keep
 their own licences in `third_party/` or their packages; see the README's
 "Licences of components" and "Credits and citations" sections.
 
@@ -20,6 +20,25 @@ TPAMI 1994) for the visual hull there, and xatlas for UV unwrapping in `recon/su
 bilateral normal filtering (Zheng et al., IEEE TVCG 2011) and its vertex update (Sun et al., IEEE TVCG 2007)
 from the papers, with none of their code, and `recon/depth/fusion/highlights.py` the multi-view
 diffuse-specular separation of Lin et al. (ECCV 2002) the same way.
+
+# Training data
+
+Rendered judge training captures (`recon/inputs/synthetic/scene.py`) use, without modification to the
+geometry or textures:
+
+- Google Scanned Objects (https://app.gazebosim.org/GoogleResearch), Copyright 2020 Google LLC, licensed
+  under the Creative Commons Attribution 4.0 International License
+  (http://creativecommons.org/licenses/by/4.0/). L. Downs et al., "Google Scanned Objects: A High-Quality
+  Dataset of 3D Scanned Household Items", ICRA 2022.
+- OmniObject3D textured scans (https://omniobject3d.github.io), licensed under CC BY 4.0; T. Wu et al.,
+  "OmniObject3D: Large-Vocabulary 3D Object Dataset for Realistic Perception, Reconstruction and
+  Generation", CVPR 2023. Taken from the Hugging Face copy AlbertS666/OmniObject3D-objects (USD).
+- Amazon Berkeley Objects 3D models (https://amazon-berkeley-objects.s3.amazonaws.com/index.html), credit
+  Amazon.com, licensed under CC BY 4.0; J. Collins et al., "ABO: Dataset and Benchmarks for Real-World 3D
+  Object Understanding", CVPR 2022.
+- Poly Haven HDR environments and floor textures (https://polyhaven.com), CC0.
+
+The models and renders stay on the data drive and are not redistributed with this repository.
 
 # Adapted code
 

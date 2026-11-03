@@ -1,7 +1,7 @@
 """Tiling helpers of the TSDF stage."""
 import numpy as np
 
-from recon.surface.tsdf import frame_extent, tile_boxes
+from recon.surface.tsdf import block_corners, frame_blocks, frame_extent, tile_block_counts, tile_boxes
 
 
 def test_tile_boxes_partition_the_volume_without_gaps_or_overlap():
@@ -34,3 +34,22 @@ def test_frame_extent_covers_the_back_projected_surface():
 def test_frame_extent_is_none_without_valid_depth():
     K = np.eye(3)
     assert frame_extent(np.zeros((8, 8), dtype='float32'), K, np.eye(3), np.zeros(3)) is None
+
+
+def test_block_corners_invert_the_key_packing_including_negative_coordinates():
+    K = np.array([[50., 0, 16], [0, 50., 12], [0, 0, 1.]])
+    depth = np.full((24, 32), 3., dtype='float32')
+    centre = np.array([-1.3, 0.4, -7.])
+    keys = frame_blocks(depth, depth > 0, K, np.eye(3), centre, .25, .1, stride=1)
+    corners = block_corners(keys, .25)
+    assert np.allclose(corners / .25, np.round(corners / .25))                 # on the block lattice
+    assert corners[:, 2].min() < -4. + .1 and corners[:, 2].max() + .25 > -4.   # the plane at z = -7 + 3
+
+
+def test_tile_block_counts_follow_where_the_surface_is():
+    # 90 blocks crowded into one corner of the box and 10 in the opposite one: an equal share per tile
+    # would give each of the 8 tiles 12.5, far short of the busy tile's 90.
+    corners = np.concatenate([np.full((90, 3), .1), np.full((10, 3), 1.8)])
+    boxes = tile_boxes(np.array([[0., 0, 0], [2., 2, 2]]), 2)
+    counts = tile_block_counts(corners, boxes, .05)
+    assert counts.max() == 90 and counts.sum() == 100

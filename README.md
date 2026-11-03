@@ -87,6 +87,8 @@ clouds, then optimised until their renderings reproduce every image (colour, sur
 cross-view geometric and patch consistency), and depth is re-exported from the fitted model. The object mesh is
 then rebuilt from that depth. This is our own implementation on `gsplat` (Apache-2.0), following PGSR's published
 losses and weights; no PGSR code is used, so the geometry path stays free of its research-only licence.
+Each photo also gets a learned brightness gain and offset (exposure compensation, on by default), so lighting that
+changes between photos is not mistaken for shape.
 
 ```bash
 make setup-gaussian                  # one-off: the gsplat environment
@@ -255,7 +257,7 @@ The code is one package per pipeline component, in pipeline order. Each package'
 
 | Path | Component |
 |---|---|
-| `recon/inputs/` | 1. Inputs: `mobilebrick/` (download, prepare), `dtu/` (prepare), `capture/` (your own image folder or video) |
+| `recon/inputs/` | 1. Inputs: `mobilebrick/` (download, prepare), `dtu/` (prepare), `capture/` (your own image folder or video); `gso/` and `synthetic/` (download scanned objects and Poly Haven environments, render them into MobileBrick-style training captures) |
 | `recon/masks/` | 2. Object segmentation: `birefnet` (automatic masks, or completion of supplied ones), `sam_hq` (optional boundary refinement of supplied masks) |
 | `recon/cameras/` | 3. Calibration and poses: `matching` (SuperPoint + LightGlue), `sfm` (COLMAP), `solve` (stage entry point), `export`, `reference` (reference-pose substitution) |
 | `recon/depth/` | 4. Depth: `grounding` (fit to sparse points), `monocular/` (MoGe-3), `multiview/` (VGGT, DA3, VGGT-Ω adapter), `fusion/` (photometric selection between models and plane-sweep refinement), `combine`, `consistency` |
@@ -277,7 +279,8 @@ Code adapted from other projects is credited where it is used and listed, with t
 - **Depth:** R. Wang et al., "MoGe: Unlocking Accurate Monocular Geometry Estimation for Open-Domain Images with Optimal Training Supervision", CVPR 2025 (MoGe-3 weights from https://github.com/microsoft/MoGe). J. Wang et al., "VGGT: Visual Geometry Grounded Transformer", CVPR 2025. Scale-and-shift alignment: R. Ranftl et al., "Towards Robust Monocular Depth Estimation: Mixing Datasets for Zero-shot Cross-dataset Transfer", TPAMI 2022.
 - **Multi-view checks:** P. Merrell et al., "Real-Time Visibility-Based Fusion of Depth Maps", ICCV 2007. R. T. Collins, "A Space-Sweep Approach to True Multi-Image Matching", CVPR 1996. D. Scharstein and R. Szeliski, "A Taxonomy and Evaluation of Dense Two-Frame Stereo Correspondence Algorithms", IJCV 2002 (cost aggregation). M. Bleyer, C. Rhemann and C. Rother, "PatchMatch Stereo - Stereo Matching with Slanted Support Windows", BMVC 2011.
 - **Fusion and meshing:** B. Curless and M. Levoy, "A Volumetric Method for Building Complex Models from Range Images", SIGGRAPH 1996. W. Dong et al., "ASH: A Modern Framework for Parallel Spatial Hashing in 3D Perception", TPAMI 2023. Q.-Y. Zhou, J. Park and V. Koltun, "Open3D: A Modern Library for 3D Data Processing", arXiv 2018. G. Taubin, "A Signal Processing Approach to Fair Surface Design", SIGGRAPH 1995. Y. Zheng, H. Fu, O. K.-C. Au and C.-L. Tai, "Bilateral Normal Filtering for Mesh Denoising", IEEE TVCG 2011. X. Sun, P. L. Rosin, R. R. Martin and F. C. Langbein, "Fast and Effective Feature-Preserving Mesh Denoising", IEEE TVCG 2007.
-- **Judge appearance features:** M. Oquab et al., "DINOv2: Learning Robust Visual Features without Supervision", TMLR 2024.
+- **Judge appearance features:** O. Siméoni et al., "DINOv3", 2025 (the DINOv3 License asks publications to acknowledge its use).
+- **Judge training data (rendered):** L. Downs et al., "Google Scanned Objects: A High-Quality Dataset of 3D Scanned Household Items", ICRA 2022 (CC BY 4.0, Google LLC), T. Wu et al., "OmniObject3D", CVPR 2023 (CC BY 4.0), J. Collins et al., "ABO", CVPR 2022 (CC BY 4.0, Amazon.com), staged with Poly Haven HDR environments and floor textures (CC0, https://polyhaven.com).
 - **Fused depth models:** H. Lin et al., "Depth Anything 3: Recovering the Visual Space from Any Views", 2025. A. Bochkovskii et al., "Depth Pro: Sharp Monocular Metric Depth in Less Than a Second", ICLR 2025. L. Yang et al., "Depth Anything V2", NeurIPS 2024. B. Ke et al., "Repurposing Diffusion-Based Image Generators for Monocular Depth Estimation", CVPR 2024 (Marigold). Spline depth correction: J. Kopf, X. Rong and J.-B. Huang, "Robust Consistent Video Depth Estimation", CVPR 2021.
 - **Segmentation:** P. Zheng et al., "Bilateral Reference for High-Resolution Dichotomous Image Segmentation", CAAI Artificial Intelligence Research 2024 (BiRefNet). L. Ke et al., "Segment Anything in High Quality", NeurIPS 2023.
 - **Alignment for scoring:** S. Umeyama, "Least-Squares Estimation of Transformation Parameters Between Two Point Patterns", TPAMI 1991. P. J. Besl and N. D. McKay, "A Method for Registration of 3-D Shapes", TPAMI 1992.
@@ -302,8 +305,10 @@ This project's own code may be released openly. Its default pipeline also uses m
 | xatlas | UV unwrapping for textured meshes (`recon/surface/texture.py`) | MIT | — |
 | Open3D, PyTorch, SciPy, rich, tqdm, halo | Fusion, utilities | MIT / BSD | — |
 | DA3-Giant head trained across scenes (`recon/depth/multiview/da3_distill.py`, experimental) | Object depth, not in the default pipeline | CC BY-NC 4.0 (from DA3-Giant); trained on the MobileBrick training split, research only | DA3-Base (Apache-2.0) |
-| DINOv2 ViT-L/14 (code and weights) | Appearance features for the learned judge (`recon/depth/judge/appearance.py`, experimental) | Apache-2.0 | — |
+| DINOv3 ViT-L/16 weights (through timm, Apache-2.0) | Appearance features for the learned judge (`recon/depth/judge/appearance.py`, experimental) | DINOv3 License: commercial use allowed; acknowledge in publications, redistribute under the same terms, no military or sanctioned uses | DINOv2 (Apache-2.0; gave the judge nothing in our tests) |
+| Google Scanned Objects, OmniObject3D scans and Amazon Berkeley Objects models; Poly Haven HDRIs and floor textures | Rendered training captures for the learned judge (`recon/inputs/gso/`, `recon/inputs/synthetic/`, experimental); training data only, never shipped | CC BY 4.0 (attribute Google LLC); CC0 | — |
 | Learned judge weights (`recon/depth/judge/`, experimental; the code is this project's own) | Choosing between depth candidates, not in the default pipeline | Trained on the outputs of the non-commercial depth models and on the MobileBrick training split: research only | Retrain on outputs of commercially licensed sources |
+| TRELLIS-image-large (`third_party/TRELLIS`, own environment `~/.venvs/me566-trellis`; with spconv, xformers, Kaolin and DINOv2) | Generated fill for unseen surface (`runs/real/trellis_fill/`, experiment, not in the pipeline) | MIT (code and weights); spconv, Kaolin, DINOv2 Apache-2.0; xformers BSD-3-Clause | — |
 | MASt3R, VGGT-Ω, DA3-Large/Giant, π³X, 2DGS, PGSR (`recon/evaluation/baselines`) | Comparisons only | Non-commercial (2DGS: Gaussian-Splatting License; PGSR: research and non-profit use only; π³X weights CC BY-NC 4.0, code BSD-3-Clause) | — |
 
 Code from non-commercial repositories is called as a separate dependency (a pip package, or a checkout under `third_party/` for comparisons), never copied into this project's files.
@@ -331,4 +336,23 @@ Mean chamfer over the standard 15 scans (mm, official protocol). Published metho
 | **Ours** | true intrinsics, our poses (orientation alignment) | **0.594** | ~2–2.5 min |
 | **Ours** | given | **0.556** | ~2–2.5 min |
 
-Our surface error after scaled ICP is about 0.51 mm in all three settings: the differences are camera placement. DTU's camera has its principal point about 30 px off centre, which self-calibration from a narrow lens can't recover; with its intrinsics known, our own poses come within 0.04 mm of the calibrated ones. Sources: 2DGS (Huang et al., SIGGRAPH 2024), QGS (Zhang et al., 2024), DiGS (2025), PoRF (Bian et al., ICLR 2024).
+Our surface error after scaled ICP is about 0.51 mm in all three settings: the differences are camera placement. DTU's camera has its principal point about 30 px off centre, which self-calibration from a narrow lens can't recover; with its intrinsics known, our own poses come within 0.04 mm of the calibrated ones. Sources: 2DGS (Huang et al., SIGGRAPH 2024), QGS (Zhang et al., 2024), DiGS (2025), PoRF (Bian et al., ICLR 2024), PGSR (Chen et al., TVCG 2024).
+
+**On the 12 scans never used for tuning** (24, 37 and 63 were; 2026-10-31, `runs/real/dtu_judge/peers.py`). Published methods are averaged over the same 12 scans from their papers' per-scan tables (2DGS Table 1, PGSR Table II); every one of them is given DTU's calibrated cameras. Ours is run both ways: given the same cameras (`runs/real/dtu_given/run.sh`: our camera solve with DTU's intrinsics, then its reference poses substituted), the like-for-like comparison, and estimating intrinsics and poses from the photos alone, which no published row does. Our time is reconstruction only (no evaluation), on one RTX 4090; with given cameras it still includes our camera solve, which is then replaced.
+
+| Method | Cameras | Chamfer, 12 scans | Time per scan |
+|---|---|---|---|
+| 3DGS | given | 1.86 | 11 min |
+| NeRF | given | 1.38 | >12 h |
+| SuGaR | given | 1.23 | ~1 h |
+| 2DGS | given | 0.80 | 11 min |
+| VolSDF | given | 0.77 | >12 h |
+| NeuS | given | 0.76 | >12 h |
+| GOF | given | 0.72 | 2 h |
+| Neuralangelo | given | 0.59 | >128 h |
+| PGSR | given | 0.51 | 30 min |
+| **Ours + Gaussian pass** | **given** | **0.558** | **3.6 min** |
+| **Ours + Gaussian pass** | **estimated** (photos only) | **0.854** | **3.5 min** |
+| Ours + judge-started refit (not adopted) | estimated | 0.859 | 5.1 min |
+
+With the same cameras, ours beats 2DGS and GOF on 10 of the 12 scans, NeuS on all 12 and Neuralangelo on 6, and trails only PGSR (0.05 mm on the mean; ahead on 2 scans), in about an eighth of PGSR's time and a third of 2DGS's. Estimating the cameras from the photos costs 0.30 mm, nearly all of it placement: the shape chamfer after a scaled alignment is 0.498 mm given and 0.499 mm estimated. One scan dominates the estimated mean: scan83 at 2.18 mm (1.10 given), where the estimated size is 1.9% off; the other 11 average 0.73. As in the 15-scan table, most of the gap to the methods given calibrated cameras is camera placement.

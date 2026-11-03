@@ -65,9 +65,10 @@ def main() -> None:
     t = {i: T(translation) for i, (_, _, translation, _) in enumerate(frames)}
     near = neighbours(np.stack([f[1] for f in frames]), np.stack([f[2] for f in frames]), a.neighbours,
                       tuple(a.angle_band) if a.angle_band else None)
-    first_base = np.load(a.base_depth / f'{numbers[0]:08d}_grounded.npy')
+    # Every frame has a mask; not every frame has depth (a frame the grounding dropped has none).
+    width = cv2.imread(str(a.masks_dir / f'{numbers[0]:08d}.png'), cv2.IMREAD_GRAYSCALE).shape[1]
     with spinner('Loading full-resolution images'):
-        images = Images(a.images, numbers, first_base.shape[1], device)
+        images = Images(a.images, numbers, width, device)
     a.output_dir.mkdir(parents=True, exist_ok=True)
     wins = np.zeros(len(names))
     reports = []

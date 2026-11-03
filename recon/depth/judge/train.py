@@ -12,22 +12,20 @@ subset (recon.depth.judge.evidence.combine_pairs) and scores it against the trut
   confidence  whether the picked candidate is within 1 mm.
 
 Pixels are weighted up where the candidates disagree, and most where the best candidate disagrees with
-the candidates' median (a minority is right), so the judge does not learn to follow the majority. One
-term acts on the judged surface rather than on pixels alone:
-
-  smooth       --smooth-weight × how much the choice changes between neighbouring pixels, less across image
-               edges: each source has its own small bias, so a choice that flips pixel by pixel stitches a
-               patchwork the TSDF turns into lumps.
+the candidates' median (a minority is right), so the judge does not learn to follow the majority.
 
 Self-reports (recon.depth.judge.evidence.SELF_FEATURES): real ones are dropped from 30% of samples, and
 each synthetic candidate gets an honest but noisy report (worse where its error is larger), an
 uninformative one or none, in equal measure, so having a report is no sign of being right.
 --exclude leaves sources out of training entirely; validation then reports how the judge treats them
 when they appear, the test of whether it judges evidence rather than sources. --appearance adds what the
-surface looks like (DINOv2 features of the full-resolution photo, recon.depth.judge.appearance) to the
+surface looks like (DINOv3 features of the full-resolution photo, recon.depth.judge.appearance) to the
 image evidence, and --photo the full-resolution photo itself through the network's photo branch, so the
 judge can tell materials apart and see detail finer than its grid. Whole set groups of the
-training split are held out for validation (recon.depth.multiview.da3_distill.set_split).
+training split are held out for validation (recon.depth.multiview.da3_distill.set_split), or, with
+--validate, every scene trains and the given folder (the dev scenes, never trained on) validates: the
+set split leaks, as most training scenes share a LEGO set with some held-out scene. --baseline names a
+source the judge is measured against per pixel (report only; it changes nothing in training).
 """
 from __future__ import annotations
 
@@ -45,7 +43,7 @@ import torch.nn.functional as F
 from functools import lru_cache
 
 from recon.common.progress import bar, done
-from recon.depth.judge.appearance import APPEARANCE, photo_files
+from recon.depth.judge.appearance import APPEARANCE, SUFFIX, photo_files
 from recon.depth.judge.evidence import CROSS_FEATURES, IMAGE_FEATURES, OWN_FEATURES, SELF_FEATURES, combine_pairs
 from recon.depth.judge.network import PHOTO_SCALE, JudgeNet
 from recon.depth.multiview.da3_distill import set_split
@@ -90,12 +88,17 @@ def photo_grid(photo: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     return np.ascontiguousarray(photo[..., ::-1].transpose(2, 0, 1))
 
 
+def appearance_kind(extra) -> str | None:
+    """Which appearance features a judge's inputs use, or None."""
+    return next((name for name in extra if name.startswith('appearance')), None)
+
+
 def load_frame(path: Path, chosen: list[int], crop: tuple[int, int, int, int] | None = None,
                extra: tuple[str, ...] = ()) -> dict:
     """One frame's arrays for the chosen candidates, optionally cropped to (top, left, height, width).
 
-    extra adds 'appearance' (recon.depth.judge.appearance, appended to the image evidence) and 'photo'
-    (the full-resolution photo over the same window)."""
+    extra adds the appearance features ('appearance_dinov3', recon.depth.judge.appearance; appended to
+    the image evidence) and 'photo' (the full-resolution photo over the same window)."""
     data = np.load(path)
     window = (slice(None), slice(None)) if crop is None else (slice(crop[0], crop[0] + crop[2]),
                                                               slice(crop[1], crop[1] + crop[3]))
@@ -106,8 +109,9 @@ def load_frame(path: Path, chosen: list[int], crop: tuple[int, int, int, int] | 
               else np.zeros((len(chosen), len(SELF_FEATURES), *own.shape[-2:]), np.float32))
     image = data['image'].astype(np.float32)
     size = image.shape[-2:]
-    if 'appearance' in extra:
-        image = np.concatenate([image, appearance_grid(np.load(path.with_name(path.stem + '_appearance.npy')), size)])
+    kind = appearance_kind(extra)
+    if kind:
+        image = np.concatenate([image, appearance_grid(np.load(path.with_name(f'{path.stem}_{kind}.npy')), size)])
     frame = {'own': own, 'pairs': pairs, 'depth': data['depth'][chosen][(..., *window)],
              'truth': data['truth'][window], 'image': image[(slice(None), *window)],
              'region': data['region'][window], 'report': report}
@@ -191,21 +195,6 @@ def loss_terms(logits: torch.Tensor, confidence: torch.Tensor, error: torch.Tens
     return terms['choice'] + .5 * terms['expected'] + .2 * terms['confidence'], terms
 
 
-def smoothness(probability: torch.Tensor, present: torch.Tensor, image: torch.Tensor, labelled: torch.Tensor,
-               edge: float = .05) -> torch.Tensor:
-    """How much the choice (B, C + 1, h, w) changes between neighbouring pixels with the same candidates,
-    as half the L1 distance of the two distributions, down-weighted across colour edges of the image."""
-    total, count = probability.new_zeros(()), probability.new_zeros(())
-    for axis in (2, 3):
-        step = lambda x: (x.narrow(axis, 1, x.shape[axis] - 1), x.narrow(axis, 0, x.shape[axis] - 1))
-        (p1, p0), (s1, s0), (i1, i0), (l1, l0) = step(probability), step(present), step(image[:, :3]), step(labelled[:, None])
-        same = (s1 == s0).all(1) & l1[:, 0] & l0[:, 0]
-        weight = torch.exp(-(i1 - i0).abs().mean(1) / edge) * same
-        total = total + (.5 * (p1 - p0).abs().sum(1) * weight).sum()
-        count = count + weight.sum()
-    return total / count.clamp(min=1)
-
-
 def pooled_photometric(own: torch.Tensor, window: int = 5) -> torch.Tensor:
     """The fusion's rule on the grid: mean of the best three per-view NCCs, pooled over a window."""
     first = OWN_FEATURES.index('ncc_1')
@@ -255,15 +244,19 @@ def sample(data: Data, exclude: set[str], crop: int, size: int, rng: np.random.G
     return frames, scales
 
 
-def evaluate(net: JudgeNet, data: Data, device: str, exclude: set[str], none_mm: float) -> dict:
+def evaluate(net: JudgeNet, data: Data, device: str, exclude: set[str], none_mm: float, baseline: str = '') -> dict:
     """Judge, the fusion's photometric rule and the oracle on every held-out frame, real candidates only.
 
-    'seen' leaves the --exclude sources out (the pool the judge trained on); 'all' adds them back."""
+    'seen' leaves the --exclude sources out (the pool the judge trained on); 'all' adds them back. With a
+    baseline source, on the pixels where it has depth: the baseline alone, the baseline with only its gross
+    errors (over 3 mm worse than the best candidate) fixed, and how often the judge chose another candidate
+    and whether that was better or worse than the baseline by 1 mm."""
     net.eval()
     result = {}
     for setting in ('seen', 'all') if exclude else ('all',):
-        sums = {'judge': [], 'photometric': [], 'oracle': [], 'judge_right': 0, 'photometric_right': 0,
-                'pixels': 0, 'abstained': 0, 'newcomer_best': 0, 'newcomer_picked_when_best': 0}
+        sums = {'judge': [], 'photometric': [], 'oracle': [], 'baseline': [], 'gross_fixed': [], 'judge_right': 0,
+                'photometric_right': 0, 'pixels': 0, 'abstained': 0, 'newcomer_best': 0,
+                'newcomer_picked_when_best': 0, 'replaced': 0, 'helped': 0, 'hurt': 0}
         for path, meta in data.items:
             names = [n for n in meta['names'] if meta['kinds'][n] == 'real' and (setting == 'all' or n not in exclude)]
             if len(names) < 2:
@@ -275,6 +268,9 @@ def evaluate(net: JudgeNet, data: Data, device: str, exclude: set[str], none_mm:
                 logits, _ = net(inputs, batch['image'], present, batch.get('photo'))
             error = errors_mm(batch['depth'], batch['truth'], torch.tensor([meta['mm_per_unit']], device=device))
             valid = (batch['truth'] > 0) & (present.sum(1) >= 2)
+            if baseline:
+                held = names.index(baseline)
+                valid &= present[:, held]
             if not valid.any():
                 continue
             best = error.argmin(1)
@@ -284,6 +280,16 @@ def evaluate(net: JudgeNet, data: Data, device: str, exclude: set[str], none_mm:
             sums['judge'].append(pick(judge).cpu())
             sums['photometric'].append(pick(photo).cpu())
             sums['oracle'].append(error.min(1).values[valid].cpu())
+            if baseline:
+                kept = error[:, held]
+                sums['baseline'].append(kept[valid].cpu())
+                low = error.min(1).values
+                sums['gross_fixed'].append(torch.where(kept - low > 3, low, kept)[valid].cpu())
+                mine = torch.gather(error, 1, judge[:, None])[:, 0]
+                swapped = (judge != held) & valid
+                sums['replaced'] += int(swapped.sum())
+                sums['helped'] += int((swapped & (mine < kept - 1)).sum())
+                sums['hurt'] += int((swapped & (mine > kept + 1)).sum())
             sums['judge_right'] += int((judge == best)[valid].sum())
             sums['photometric_right'] += int((photo == best)[valid].sum())
             sums['pixels'] += int(valid.sum())
@@ -296,7 +302,9 @@ def evaluate(net: JudgeNet, data: Data, device: str, exclude: set[str], none_mm:
         if not sums['pixels']:
             continue
         row = {}
-        for key in ('judge', 'photometric', 'oracle'):
+        for key in ('judge', 'photometric', 'oracle', 'baseline', 'gross_fixed'):
+            if not sums[key]:
+                continue
             values = torch.cat(sums[key]).clamp(max=50).numpy()
             row[key] = {'median_mm': float(np.median(values)), 'mean_mm': float(values.mean()),
                         'within_1mm_pct': float((values < 1).mean() * 100)}
@@ -304,6 +312,9 @@ def evaluate(net: JudgeNet, data: Data, device: str, exclude: set[str], none_mm:
         row['photometric_right_pct'] = sums['photometric_right'] / sums['pixels'] * 100
         row['abstained_pct'] = sums['abstained'] / sums['pixels'] * 100
         row['pixels'] = sums['pixels']
+        if baseline:
+            row.update(replaced_pct=sums['replaced'] / sums['pixels'] * 100,
+                       helped_pct=sums['helped'] / sums['pixels'] * 100, hurt_pct=sums['hurt'] / sums['pixels'] * 100)
         if sums['newcomer_best']:
             row['newcomer_picked_when_best_pct'] = sums['newcomer_picked_when_best'] / sums['newcomer_best'] * 100
         result[setting] = row
@@ -313,7 +324,8 @@ def evaluate(net: JudgeNet, data: Data, device: str, exclude: set[str], none_mm:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('data', type=Path, help='Folder of per-scene judge data (recon.depth.judge.dataset outputs)')
+    p.add_argument('data', type=Path, nargs='+',
+                   help='Folders of per-scene judge data (recon.depth.judge.dataset outputs), e.g. MobileBrick and GSO pools')
     p.add_argument('--output', type=Path, required=True, help='Judge weights (.pt); a .json report goes beside it')
     p.add_argument('--steps', type=int, default=20000)
     p.add_argument('--batch', type=int, default=4)
@@ -322,49 +334,56 @@ def main() -> None:
     p.add_argument('--none-mm', type=float, default=3.)
     p.add_argument('--exclude', default='', help='Comma-separated sources never used in training')
     p.add_argument('--val-every', type=int, default=8, help='Hold out every n-th set number')
+    p.add_argument('--validate', type=Path, help='Folder of judge data to validate on instead; every scene trains')
+    p.add_argument('--baseline', default='gaussian', help="Source to measure the judge against (report only; '': none)")
     p.add_argument('--evaluate-every', type=int, default=2000)
-    p.add_argument('--smooth-weight', type=float, default=.2, help='Penalty on the choice changing between pixels')
-    p.add_argument('--appearance', action='store_true', help='Add DINOv2 appearance (recon.depth.judge.appearance)')
-    p.add_argument('--projection', type=Path, default=Path('runs/models/judge/appearance.npz'),
+    p.add_argument('--appearance', action='store_true',
+                   help='Add DINOv3 appearance features (recon.depth.judge.appearance)')
+    p.add_argument('--projection', type=Path, default=Path('runs/models/judge/appearance_dinov3.npz'),
                    help='The appearance projection the data was written with; saved into the weights')
     p.add_argument('--photo', action='store_true', help='Add the full-resolution photo branch')
+    p.add_argument('--seed', type=int, default=0, help='Initialisation and sampling seed (ensemble members differ by it)')
     p.add_argument('--device', default='cuda')
     a = p.parse_args()
-    folders = sorted(path for path in a.data.iterdir() if (path / 'meta.json').is_file())
-    train_names, held_names = set_split([f.name for f in folders], a.val_every)
-    extra = tuple(name for name in ('appearance', 'photo') if getattr(a, name))
+    torch.manual_seed(a.seed)
+    judge_folders = lambda root: sorted(path for path in root.iterdir() if (path / 'meta.json').is_file())
+    folders = [folder for root in a.data for folder in judge_folders(root)]
+    extra = ((SUFFIX[1:],) if a.appearance else ()) + (('photo',) if a.photo else ())
+    if a.validate:
+        train_names, held_folders = {f.name for f in folders}, judge_folders(a.validate)
+    else:
+        train_names, held_names = set_split([f.name for f in folders], a.val_every)
+        held_folders = [f for f in folders if f.name in held_names]
+    held_names = {f.name for f in held_folders}
     train = Data([f for f in folders if f.name in train_names], extra)
-    held = Data([f for f in folders if f.name in held_names], extra)
+    held = Data(held_folders, extra)
     exclude = {name for name in a.exclude.split(',') if name}
     config = {'candidate_features': CANDIDATE_FEATURES, 'extra': list(extra),
-              'image_features': len(IMAGE_FEATURES) + APPEARANCE * ('appearance' in extra),
+              'image_features': len(IMAGE_FEATURES) + APPEARANCE * bool(appearance_kind(extra)),
               'photo_features': PHOTO_FEATURES * ('photo' in extra)}
-    projection = dict(np.load(a.projection)) if 'appearance' in extra else None
+    projection = dict(np.load(a.projection)) if appearance_kind(extra) else None
     net = JudgeNet(config['candidate_features'], config['image_features'],
                    photo_features=config['photo_features']).to(a.device)
     optimiser = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimiser, a.lr, total_steps=a.steps, pct_start=.05)
     report = {'train_scenes': sorted(train_names), 'held_out_scenes': sorted(held_names), 'exclude': sorted(exclude),
               'steps': a.steps, 'batch': a.batch, 'crop': a.crop, 'lr': a.lr, 'none_mm': a.none_mm,
-              'smooth_weight': a.smooth_weight,
+              'baseline': a.baseline or None, 'seed': a.seed, 'validate': str(a.validate) if a.validate else None,
               **config,
               'train_frames': len(train.items), 'held_out_frames': len(held.items), 'evaluations': []}
     a.output.parent.mkdir(parents=True, exist_ok=True)
     started, losses = time.time(), []
     pool = ThreadPoolExecutor(8)
-    queue = [pool.submit(sample, train, exclude, a.crop, a.batch, np.random.default_rng(i)) for i in range(16)]
+    draw = lambda seed: pool.submit(sample, train, exclude, a.crop, a.batch, np.random.default_rng((a.seed, seed)))
+    queue = [draw(i) for i in range(16)]
     for step in bar(range(a.steps), desc='Training the judge', unit='step'):
         frames, scales = queue.pop(0).result()
-        queue.append(pool.submit(sample, train, exclude, a.crop, a.batch, np.random.default_rng(step + 16)))
+        queue.append(draw(step + 16))
         batch = stack(frames, a.device)
         inputs, present = judge_inputs(batch['own'], batch['pairs'], batch['depth'], batch['report'])
         logits, confidence = net(inputs, batch['image'], present, batch.get('photo'))
         error = errors_mm(batch['depth'], batch['truth'], torch.tensor(scales, device=a.device))
         loss, terms = loss_terms(logits, confidence, error, batch['truth'], a.none_mm)
-        if a.smooth_weight:
-            labelled = (batch['truth'] > 0) & present.any(1)
-            terms['smooth'] = smoothness(torch.softmax(logits, 1).nan_to_num(0), present, batch['image'], labelled)
-            loss = loss + a.smooth_weight * terms['smooth']
         optimiser.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.)
@@ -374,14 +393,16 @@ def main() -> None:
         if (step + 1) % a.evaluate_every == 0 or step + 1 == a.steps:
             row = {'step': step + 1, 'seconds': time.time() - started,
                    'loss': {k: float(np.mean([l[k] for l in losses[-500:] if k in l])) for k in losses[-1]},
-                   **evaluate(net, held, a.device, exclude, a.none_mm)}
+                   **evaluate(net, held, a.device, exclude, a.none_mm, a.baseline)}
             report['evaluations'].append(row)
             torch.save({'config': config, 'state': net.state_dict(), 'projection': projection}, a.output)
             a.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
             last = row['all']
-            print(f"step {step + 1}: judge {last['judge']['median_mm']:.3f} mm ({last['judge_right_pct']:.1f}% right), "
-                  f"photometric {last['photometric']['median_mm']:.3f} mm ({last['photometric_right_pct']:.1f}%), "
-                  f"oracle {last['oracle']['median_mm']:.3f} mm")
+            line = lambda key: f"{last[key]['median_mm']:.3f}/{last[key]['mean_mm']:.2f}"
+            print(f"step {step + 1} (median/mean mm): judge {line('judge')}, photometric {line('photometric')}, "
+                  f"oracle {line('oracle')}" + (f", {a.baseline} {line('baseline')}, gross-fixed {line('gross_fixed')}; "
+                  f"chose another {last['replaced_pct']:.1f}% (better {last['helped_pct']:.1f}, worse {last['hurt_pct']:.1f})"
+                  if a.baseline else ''), flush=True)
     done(f'Judge trained on {len(train.items)} frames -> {a.output}')
 
 

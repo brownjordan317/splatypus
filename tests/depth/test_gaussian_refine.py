@@ -39,3 +39,50 @@ def test_depth_normals_of_a_tilted_plane_face_the_camera():
     estimated = depth_normals(depth, K)[5:-5, 5:-5]
     assert torch.allclose(estimated, normal.expand_as(estimated), atol=1e-4)
 
+
+
+def test_axis_angle_matrices_match_scipy_and_have_a_gradient_at_zero():
+    import torch
+    from scipy.spatial.transform import Rotation
+    from recon.depth.gaussian_refine import axis_angle_matrices
+    vectors = np.array([[0., 0., 0.], [.3, -.2, .1], [0., 0., 1.5]])
+    got = axis_angle_matrices(torch.tensor(vectors, dtype=torch.float64)).numpy()
+    assert np.allclose(got, Rotation.from_rotvec(vectors).as_matrix(), atol=1e-9)
+    zero = torch.zeros(1, 3, dtype=torch.float64, requires_grad=True)
+    axis_angle_matrices(zero)[0, 0, 1].backward()
+    assert torch.isfinite(zero.grad).all() and zero.grad.abs().sum() > 0
+
+
+def test_refined_viewmats_identity_and_translation_in_radius_units():
+    import torch
+    from recon.depth.gaussian_refine import refined_viewmats
+    base = torch.eye(4, dtype=torch.float64)[None].repeat(2, 1, 1)
+    base[1, :3, 3] = torch.tensor([1., 2., 3.], dtype=torch.float64)
+    delta = torch.zeros(2, 6, dtype=torch.float64)
+    assert torch.allclose(refined_viewmats(base, delta, 5.), base)
+    delta[0, 3:] = torch.tensor([.1, 0., 0.], dtype=torch.float64)
+    assert torch.allclose(refined_viewmats(base, delta, 5.)[0, :3, 3], torch.tensor([.5, 0., 0.], dtype=torch.float64))
+
+
+def test_write_refined_cameras_round_trips(tmp_path):
+    from scipy.spatial.transform import Rotation
+    from recon.common.trajectory import load_poses
+    from recon.depth.gaussian_refine import write_refined_cameras
+    model = tmp_path / 'model'
+    model.mkdir()
+    (model / 'cameras.txt').write_text('1 SIMPLE_PINHOLE 100 80 90 50 40\n')
+    (model / 'points3D.txt').write_text('')
+    (model / 'images.txt').write_text('# header\n1 1 0 0 0 0 0 0 1 00000000.png\n\n2 1 0 0 0 1 0 0 1 00000001.png\n10 20 -1\n')
+    trajectory = tmp_path / 'trajectory.csv'
+    trajectory.write_text('frame,status,tx,ty,tz,qx,qy,qz,qw,matches\n0,tracked,0,0,0,0,0,0,1,5\n1,tracked,-1,0,0,0,0,0,1,6\n')
+    view = np.tile(np.eye(4), (2, 1, 1))
+    view[0, :3, :3] = Rotation.from_rotvec([0, .2, 0]).as_matrix()
+    view[0, :3, 3] = [.5, 0, 0]
+    view[1, :3, 3] = [1, 0, 0]
+    write_refined_cameras(model, trajectory, [0, 1], view, tmp_path / 'out')
+    lines = (tmp_path / 'out/sparse_txt/images.txt').read_text().splitlines()
+    assert lines[0] == '# header' and lines[4] == '10 20 -1' and lines[3].endswith('00000001.png')
+    poses = load_poses(tmp_path / 'out/trajectory.csv')
+    assert np.allclose(poses[0][0], view[0, :3, :3].T) and np.allclose(poses[0][1], -view[0, :3, :3].T @ view[0, :3, 3])
+    assert np.allclose(poses[1][1], [-1, 0, 0])
+    assert (tmp_path / 'out/trajectory.csv').read_text().splitlines()[1].endswith(',5')

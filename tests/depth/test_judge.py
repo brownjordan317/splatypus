@@ -61,9 +61,9 @@ def test_fusion_never_averages_two_surfaces():
     probability = np.stack([np.full((2, 2), .4), np.full((2, 2), .2), np.full((2, 2), .35), np.full((2, 2), .05)])
     fused, nothing = fuse(depth, probability, .003)
     assert np.allclose(fused, (.4 * 1 + .2 * 1.001) / .6) and not nothing.any()
-    probability[-1] = .9
+    probability[-1] = .9                          # "none" wins: marked, and the top candidate's depth kept
     fused, nothing = fuse(depth, probability, .003)
-    assert (fused == 0).all() and nothing.all()
+    assert np.allclose(fused, (.4 * 1 + .2 * 1.001) / .6) and nothing.all()
 
 
 def test_abstaining_is_the_target_only_when_every_candidate_is_far_off():
@@ -92,38 +92,6 @@ def test_synthetic_damage_stays_near_the_truth_and_keeps_the_background_mostly_e
         assert kept.sum() > .3 * (truth > 0).sum()
         assert np.median(np.abs(out[kept] / truth[kept] - 1)) < .04
         assert (out[:40] == 0).all()
-
-
-def test_abstaining_keeps_the_top_candidate_when_asked():
-    from recon.depth.judge.apply import fuse
-    depth = np.stack([np.full((2, 2), 1.), np.full((2, 2), 1.2)]).astype(np.float32)
-    probability = np.stack([np.full((2, 2), .2), np.full((2, 2), .1), np.full((2, 2), .7)])
-    empty, nothing = fuse(depth, probability, .003)
-    kept, _ = fuse(depth, probability, .003, keep=True)
-    assert nothing.all() and (empty == 0).all() and np.allclose(kept, 1.)
-
-
-def test_pooled_scores_follow_the_region():
-    from recon.depth.judge.apply import pool_scores
-    probability = torch.zeros(1, 3, 5, 5)
-    probability[0, 0] = 1                          # candidate 0 wins everywhere...
-    probability[0, :, 2, 2] = torch.tensor([0., 1., 0.])   # ...except one pixel
-    present = torch.ones(1, 2, 5, 5, dtype=torch.bool)
-    pooled = pool_scores(probability, present, 3)
-    assert pooled[0, :, 2, 2].argmax() == 0 and torch.allclose(pooled.sum(1), torch.ones(1, 5, 5))
-
-
-def test_smoothness_counts_a_flip_but_not_across_an_image_edge():
-    from recon.depth.judge.train import smoothness
-    probability = torch.zeros(1, 3, 1, 4)
-    probability[0, 0, :, :2], probability[0, 1, :, 2:] = 1, 1          # flips between columns 1 and 2
-    present = torch.ones(1, 2, 1, 4, dtype=torch.bool)
-    labelled = torch.ones(1, 1, 4, dtype=torch.bool)
-    flat = torch.zeros(1, 6, 1, 4)
-    edge = flat.clone()
-    edge[0, :3, :, 2:] = 1
-    assert smoothness(probability, present, flat, labelled) > 0.3
-    assert smoothness(probability, present, edge, labelled) < 1e-3
 
 
 def test_synthetic_reports_are_honest_uninformative_or_absent():

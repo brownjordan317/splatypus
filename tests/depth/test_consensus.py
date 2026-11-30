@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from recon.depth.consensus import camera_normals, pooled_keep, view_votes, voxel_keys
+from recon.depth.consensus import camera_normals, pooled_keep, scaled_keys, view_votes, voxel_keys
 
 K = torch.tensor([[50.0, 0, 32], [0, 50, 24], [0, 0, 1]])
 I = torch.eye(3)
@@ -47,3 +47,9 @@ def test_one_decision_per_voxel_outweighs_a_lone_bad_pixel():
     unique, keep = pooled_keep(keys, np.array([3.0, 3, 0, 0]), np.array([0.0, 0, 4, 5]))
     assert keep[np.searchsorted(unique, keys[2])]
     assert not keep[np.searchsorted(unique, keys[3])]
+
+
+def test_patches_of_different_levels_never_pool():          # scaled_keys is used by recon.depth.specular_objects
+    points = np.array([[.1, .1, .1], [.1, .1, .1]])
+    keys = scaled_keys(points, np.zeros(3), .05, np.array([0, 1]))
+    assert keys[0] != keys[1]

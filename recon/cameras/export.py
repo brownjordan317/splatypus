@@ -20,7 +20,11 @@ def main():
     parser.add_argument('--max-error',type=float,default=2.0)
     parser.add_argument('--sequence',type=Path,
                         help='Keep only 3D tracks observed inside selected-object masks')
+    parser.add_argument('--masks',type=Path,
+                        help='Object masks for --sequence (default SEQUENCE/masks; a capture prepared by make construct '
+                             'keeps all-white masks there for full-scene depth and its object masks elsewhere)')
     args=parser.parse_args()
+    mask_dir=args.masks or (args.sequence/'masks' if args.sequence else None)
     args.output.mkdir(parents=True,exist_ok=True)
     lines=[line for line in (args.model/'images.txt').read_text().splitlines()
            if line and not line.startswith('#')]
@@ -29,9 +33,9 @@ def main():
     for image_line, observations_line in zip(lines[::2], lines[1::2]):
         if args.sequence:
             image_fields=image_line.split()
-            mask=cv2.imread(str(args.sequence/'masks'/image_fields[9]),cv2.IMREAD_GRAYSCALE)
+            mask=cv2.imread(str(mask_dir/image_fields[9]),cv2.IMREAD_GRAYSCALE)
             if mask is None:
-                raise FileNotFoundError(args.sequence/'masks'/image_fields[9])
+                raise FileNotFoundError(mask_dir/image_fields[9])
             data=observations_line.split()
             if len(data)%3:
                 raise ValueError('Invalid COLMAP 2D observation list')

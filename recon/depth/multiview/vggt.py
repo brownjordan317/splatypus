@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import time
@@ -107,22 +108,37 @@ def main(argv: list[str] | None = None, network=None):
     full = {int(path.stem): path for path in args.images.iterdir() if path.stem.isdigit()} if args.images else {}
     reports = []
     progress = bar(total=len(frames), desc='VGGT depth', unit='frame')
+    spans = []
     for first in range(0, len(frames), args.step):
         begin = max(0, min(first - (args.window - args.step) // 2,
                            len(frames) - args.window))
-        end = min(len(frames), begin + args.window)
+        spans.append((first, begin, min(len(frames), begin + args.window)))
+
+    def window_images(begin, end):
         paths = [full[row[0]] if args.images else args.sequence / 'frames' / f'{row[0]:08d}.png'
                  for row in frames[begin:end]]
-        images = load_and_preprocess_images([str(path) for path in paths],
-                                            mode='pad').cuda()
+        return load_and_preprocess_images([str(path) for path in paths], mode='pad')
+
+    def frame_inputs(number):
+        return (cv2.imread(str(args.sequence / 'frames' / f'{number:08d}.png')),
+                cv2.imread(str(args.sequence / 'masks' / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE))
+
+    # The next window's images, and this window's frames and masks, are read on threads while the GPU runs: the same
+    # calls on the same files, so the inputs are unchanged (2026-11-25; decoding was a third of the stage, in series).
+    window_reader, frame_reader = ThreadPoolExecutor(1), ThreadPoolExecutor(4)
+    upcoming = window_reader.submit(window_images, *spans[0][1:])
+    for span, (first, begin, end) in enumerate(spans):
+        images = upcoming.result().cuda()
+        if span + 1 < len(spans):
+            upcoming = window_reader.submit(window_images, *spans[span + 1][1:])
+        inputs = {index: frame_reader.submit(frame_inputs, frames[index][0])
+                  for index in range(first, min(first + args.step, len(frames)))}
         with torch.inference_mode(), torch.autocast('cuda', dtype=torch.bfloat16):
             predicted = network(images)['depth'][0, ..., 0].float().cpu().numpy()
         del images
         for index in range(first, min(first + args.step, len(frames))):
             number, rotation, translation, observations = frames[index]
-            image = cv2.imread(str(args.sequence / 'frames' / f'{number:08d}.png'))
-            mask = cv2.imread(str(args.sequence / 'masks' / f'{number:08d}.png'),
-                              cv2.IMREAD_GRAYSCALE)
+            image, mask = inputs.pop(index).result()
             if image is None or mask is None or image.shape[:2] != mask.shape:
                 raise ValueError(f'Missing/mismatched image or mask: {number}')
             depth = unpad_depth(predicted[index - begin], image.shape[:2])
@@ -140,6 +156,7 @@ def main(argv: list[str] | None = None, network=None):
         progress.update(min(first + args.step, len(frames)) - first)
         torch.cuda.empty_cache()
     progress.close()
+    window_reader.shutdown(); frame_reader.shutdown()
     summary = {'method': 'VGGT-1B multiview depth, affine COLMAP object-track grounding',
                'window': args.window, 'step': args.step,
                'images': str(args.images) if args.images else 'working frames',

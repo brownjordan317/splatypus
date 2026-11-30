@@ -1,0 +1,761 @@
+\documentclass[conference]{IEEEtran}
+% ME566 project paper. IEEE conference format, 8 pages maximum excluding references.
+% Build: latexmk -pdf main.tex  (IEEEtran.cls / IEEEtran.bst v1.8b from CTAN are in this folder)
+
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{placeins}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+
+\newcommand{\panel}[1]{\IfFileExists{#1}{\includegraphics[width=\linewidth]{#1}}{\fbox{\parbox[c][.55\linewidth][c]{.9\linewidth}{\centering\tiny rendering\\queued}}}}
+\newcommand{\todo}[1]{\textcolor{red}{[#1]}}
+
+\begin{document}
+
+\title{Splatypus: Calibration-Free Surface Reconstruction\\from Photographs}
+
+\author{\IEEEauthorblockN{Jordan Brown}
+\IEEEauthorblockA{ME566 Course Project\\
+M.S. Computer Science, University of North Dakota}}
+
+\maketitle
+
+\begin{abstract}
+Surface reconstruction methods based on Gaussian splatting are evaluated almost exclusively with the benchmark's
+calibrated cameras, yet a practical system starts from photographs alone. We present a pipeline that takes only RGB
+images and produces a mesh. It estimates the cameras and lens, fuses depth from networks and from our own GPU plane
+search, refines it with a planar Gaussian fit, removes unsupported background with an evidence anchor, and meshes with a
+tiled TSDF whose voxel follows each region's image resolution. Depth networks enter only as candidates, each trusted per
+pixel by its agreement across views and with the photographs and with no per-model weights, so new networks drop in
+without retuning; adding four changed no development score beyond noise. Decisions are made on development scenes only,
+both camera protocols are reported side by side, and the strongest peer, PGSR, is re-run on the same machine under the
+same density-invariant metric. On the twelve DTU test scans our mean Chamfer is 0.436\,mm with calibrated cameras and
+0.699\,mm with cameras estimated from the images. On Tanks and Temples we exceed PGSR's F-score on Truck, Ignatius,
+Caterpillar and Meetingroom under both protocols, by 2.3 to 9.5 points, and trail it on Barn. We also show that DTU
+Chamfer conflates scale error with shape error: after a scaled alignment our shape score agrees within 0.02\,mm between
+the two protocols on all twelve test scans, while Chamfer differs by 0.26\,mm on average.
+\end{abstract}
+
+\begin{IEEEkeywords}
+3D reconstruction, multi-view stereo, Gaussian splatting, self-calibration, evaluation methodology
+\end{IEEEkeywords}
+
+%=====================================================================================================================
+\begin{figure*}[t]
+\centering
+\setlength{\tabcolsep}{.8pt}\renewcommand{\arraystretch}{.6}
+\begin{tabular}{*{8}{>{\centering\arraybackslash}m{.121\textwidth}}}
+\scriptsize Photographs & \scriptsize Cameras + sparse points & \scriptsize Depth (one photo) & \scriptsize Checked depth, all photos & \scriptsize Gaussian fit & \scriptsize TSDF mesh & \scriptsize Final mesh & \scriptsize Final mesh, colours \\
+\panel{figures/journey/dtu_photos.png} &
+\panel{figures/journey/dtu_sfm.png} &
+\panel{figures/journey/dtu_depth.png} &
+\panel{figures/journey/dtu_cloud.png} &
+\panel{figures/journey/dtu_gaussians.png} &
+\panel{figures/journey/dtu_tsdf.png} &
+\panel{figures/journey/dtu_final.png} &
+\panel{figures/journey/dtu_final_colour.png} \\
+\panel{figures/journey/truck_photos.png} &
+\panel{figures/journey/truck_sfm.png} &
+\panel{figures/journey/truck_depth.png} &
+\panel{figures/journey/truck_cloud.png} &
+\panel{figures/journey/truck_gaussians.png} &
+\panel{figures/journey/truck_tsdf.png} &
+\panel{figures/journey/truck_final.png} &
+\panel{figures/journey/truck_final_colour.png} \\
+\panel{figures/journey/rc_photos.png} &
+\panel{figures/journey/rc_sfm.png} &
+\panel{figures/journey/rc_depth.png} &
+\panel{figures/journey/rc_cloud.png} &
+\panel{figures/journey/rc_gaussians.png} &
+\panel{figures/journey/rc_tsdf.png} &
+\panel{figures/journey/rc_final.png} &
+\panel{figures/journey/rc_final_colour.png} \\
+\end{tabular}
+\caption{From photographs to a mesh, every 3D stage seen from the same virtual camera. Top: DTU scan110 (test, estimated
+cameras). Middle: Tanks and Temples Truck (development, reference cameras). Bottom: a 60-second hand-held phone video
+(349 frames), for which no calibration or poses exist; the camera path is recovered from the images alone. The cameras and sparse points come from
+structure from motion on the photos alone; each photo's depth (near = bright) is checked across views and back-projected
+into one coloured cloud; the Gaussian fit to all photos is rendered in colour; the TSDF fuses the final depth into a mesh,
+which is then extracted, cleaned and denoised (DTU) or cleaned and lightened (Truck), shown shaded and in the colours it
+takes from the photos. The Gaussian panels come from a
+retrain of the final pass that keeps its Gaussians, since the pipeline itself keeps only their depth.}
+\label{fig:journey}
+\end{figure*}
+
+\section{Introduction}
+
+Gaussian splatting~\cite{kerbl2023gaussian} made radiance-field optimisation fast, and a line of work has since turned
+it into a surface reconstruction method: flattened or two-dimensional primitives~\cite{huang2024twodgs,chen2024pgsr},
+opacity fields~\cite{yu2024gof} and mesh-in-the-loop training~\cite{guedon2025milo}. On the two benchmarks these methods
+report, DTU~\cite{jensen2014large,aanaes2016large} and Tanks and Temples~\cite{knapitsch2017tanks}, they now rival
+neural implicit surfaces~\cite{wang2021neus,li2023neuralangelo} at a fraction of the training time. Nearly all of them,
+however, are given the benchmark's calibrated cameras (DTU) or a reference structure-from-motion solution (Tanks and
+Temples). A user with a phone and an object has neither.
+
+Pose-free reconstruction has advanced quickly through feed-forward geometry networks such as
+DUSt3R~\cite{wang2024dust3r}, MASt3R~\cite{leroy2024mast3r}, VGGT~\cite{wang2025vggt}, $\pi^3$~\cite{wang2025pi3} and
+Depth Anything~3~\cite{lin2025da3}, and through pose-free splatting~\cite{jena2025sparfels}. These works mostly target
+sparse views or report point-cloud metrics after their own alignment, so it remains unclear how a complete
+calibration-free pipeline compares with calibrated surface methods on full captures, under the metrics those methods
+report.
+
+This paper asks how far a reconstruction pipeline that starts from photographs alone, with no calibration, poses or
+depth sensor, can go on the benchmarks and metrics calibrated methods report. Fig.~\ref{fig:journey} shows such a
+pipeline at work, from photographs to a mesh. Two observations shape the design. First, depth networks improve
+quickly, and a pipeline built around one of them ages with it; we therefore treat every depth source as an
+interchangeable candidate that is trusted only where the photographs support it. Second, when cameras are estimated,
+DTU's Chamfer distance charges any residual error in overall scale as surface error, so the two camera protocols must
+be compared with scale and shape kept apart.
+
+The main contributions of this paper are as follows.
+\begin{itemize}
+\item A calibration-free reconstruction pipeline that is competitive with calibrated Gaussian-splatting methods. Besides
+assembling known parts, it adds a GPU plane search over covisible neighbours that supplies the most accurate depth, an
+evidence anchor that removes trained surface that no view's stereo supports, and a TSDF whose voxel follows each
+region's own image resolution (Section~\ref{sec:method}).
+\item Depth networks as drop-in candidates, with a test of that claim. Every depth source is grounded to the sparse
+structure-from-motion points and trusted per pixel by its own agreement across views and with the current fit, with no
+per-model weight, so adding a network means supplying its per-frame depth. Adding four networks changes no
+development score beyond the measured noise, removing the strongest source costs every scene, and a better source, the
+laser scan rendered into each photograph, raises the weakest scene by 7.9 F (Section~\ref{sec:ablation}).
+\item A separation of scale from shape in DTU Chamfer. Reporting a shape Chamfer after a scaled alignment alongside the
+size error shows that on DTU the whole difference between estimated and calibrated cameras is placement and scale, not
+shape (Section~\ref{sec:scale}).
+\item A strict evaluation: development scenes only for decisions, held-out test scenes run once, both camera protocols
+side by side, and the strongest open peer, PGSR~\cite{chen2024pgsr}, re-run on the same machine with both camera sets
+and scored with the same evaluation (Section~\ref{sec:protocol}).
+\end{itemize}
+
+The remainder of this paper is organized as follows. Section~\ref{sec:related} reviews related work.
+Section~\ref{sec:method} describes the pipeline and Section~\ref{sec:protocol} the evaluation protocol.
+Section~\ref{sec:results} reports results on DTU and Tanks and Temples, the scale-versus-shape analysis and the
+ablations, Section~\ref{sec:limitations} discusses limitations, and Section~\ref{sec:conclusion} concludes. The
+supplementary material shows every stage on one photo of each benchmark, every development scene and every DTU test scan
+under both protocols.
+
+%=====================================================================================================================
+\section{Related Work}\label{sec:related}
+
+\textbf{Surface reconstruction with Gaussians.} 3D Gaussian splatting~\cite{kerbl2023gaussian} renders a scene as
+anisotropic Gaussians; its geometry is poor because the primitives are volumetric. SuGaR~\cite{guedon2024sugar} regularises
+Gaussians towards a surface, 2DGS~\cite{huang2024twodgs} replaces them with oriented disks, and Gaussian Opacity
+Fields~\cite{yu2024gof} extract a level set of opacity. PGSR~\cite{chen2024pgsr} flattens each Gaussian, renders unbiased
+plane depth, and adds single-view and multi-view geometric and photometric consistency; it reports the best DTU and Tanks
+and Temples results among open methods of its generation and is the baseline we re-run. MILo~\cite{guedon2025milo}
+extracts the mesh during training. All of these are evaluated with given cameras.
+
+\textbf{Learned geometry and pose-free reconstruction.} DUSt3R~\cite{wang2024dust3r} and MASt3R~\cite{leroy2024mast3r}
+regress point maps from image pairs; VGGT~\cite{wang2025vggt} and $\pi^3$~\cite{wang2025pi3} predict cameras and depth for
+many views in one pass; MoGe~\cite{wang2025moge} predicts single-image geometry and Depth Anything~3~\cite{lin2025da3}
+multi-view depth. Sparfels~\cite{jena2025sparfels} bundle-adjusts 2D Gaussians from a few unposed images. FrozenRecon
+\cite{xu2023frozenrecon} reconstructs from frozen depth models. These works align their outputs to the reference in
+different ways before scoring, often with a global similarity that hides any scale error. We use such networks as depth
+\emph{candidates}, not as the final geometry, and keep classical structure from motion~\cite{schoenberger2016sfm} with
+learned features~\cite{detone2018superpoint,lindenberger2023lightglue} for the cameras.
+
+\textbf{Multi-view stereo.} Plane-sweep and PatchMatch stereo~\cite{bleyer2011patchmatch,galliani2015gipuma,
+schoenberger2016mvs} estimate per-pixel depth and normals by photometric consistency between views; we use the same
+principle in a photometric fusion of network depths and in our own GPU plane search.
+
+\textbf{Evaluation.} DTU~\cite{aanaes2016large} scores Chamfer distance in millimetres after aligning the reconstruction by
+the cameras. Tanks and Temples~\cite{knapitsch2017tanks} scores precision, recall and F-score at a per-scene threshold
+after aligning the camera trajectory. Gomez et al.~\cite{gomez2026blobs} showed that the official Tanks and Temples script
+samples mesh vertices and face centres, which rewards dense tessellation, and proposed sampling the surface uniformly; we
+use their uniform protocol for every Tanks and Temples number in this paper, ours and PGSR's.
+
+%=====================================================================================================================
+\section{Method}
+\label{sec:method}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize,
+  b/.style={draw, rounded corners=2pt, align=center, minimum height=9.5mm, inner sep=1.5pt, text width=#1},
+  b/.default=19mm,
+  net/.style={b, fill=violet!10}, ours/.style={b, fill=green!12}, cls/.style={b, fill=blue!7}, gs/.style={b, fill=orange!14},
+  io/.style={b=10mm, fill=gray!12},
+  slot/.style={b=#1, dashed, fill=white, text=black!60}, slot/.default=9mm,
+  card/.style={net, b=9mm, minimum height=9.5mm, font=\tiny},
+  a/.style={-{Stealth[length=1.6mm]}, semithick},
+  d/.style={-{Stealth[length=1.6mm]}, semithick, dashed},
+  pull/.style={-{Stealth[length=2.2mm]}, line width=1.1pt},
+  grp/.style={draw=black!55, dashed, rounded corners=3pt, inner sep=1.6mm},
+  ttl/.style={font=\tiny\bfseries, text=black!70, inner sep=.6pt},
+  lab/.style={font=\tiny\itshape, text=black!65, fill=white, inner sep=.8pt}]
+% first pass (row A): any number of depth networks, each grounded the same way, compete per pixel
+\node[io]  (img)  at (0,0)   {Photos};
+\node[cls] (cam)  at (22,0)  {Cameras \& lens\\{\tiny SuperPoint, LightGlue, COLMAP}};
+\node[net, b=11mm, minimum height=4.6mm, font=\tiny] (vggt) at (44,7.5) {VGGT};
+\node[net, b=11mm, minimum height=4.6mm, font=\tiny] (da3)  at (44,2.5) {DA3};
+\node[net, b=11mm, minimum height=4.6mm, font=\tiny] (moge) at (44,-2.5) {MoGe};
+\node[slot=11mm, minimum height=4.6mm, font=\tiny] (anyA) at (44,-7.5) {+ any model};
+\node[grp, fit=(vggt)(anyA)] (netA) {};
+\node[ttl, anchor=south] at (netA.north) {depth networks};
+\node[cls] (gr)   at (66,0)  {Grounding to SfM points\\{\tiny same fit for every model}};
+\node[ours] (fus) at (90,0)  {Photometric fusion\\{\tiny per-pixel NCC winner}};
+\node[ours] (ref) at (114,0) {Plane-sweep refine\\{\tiny $\pm$0.6\%, slanted patches}};
+\node[ours] (chk) at (138,0) {Cross-view check\\{\tiny $\to$ points (fit init)}};
+\draw[a] (img) -- (cam);
+\draw[a] (cam.east) -- (netA.west); \draw[a] (netA.east) -- (gr.west);
+\draw[a] (gr) -- (fus); \draw[a] (fus) -- (ref); \draw[a] (ref) -- (chk);
+% final recipe: the depth-candidate slot. Any per-frame depth is one more D_c; the gated pull treats all alike.
+\node[slot] (any) at (35,-24) {\tiny + any\\depth\\model};
+\node[card] (c1)  at (45,-24) {VGGT};
+\node[card] (c2)  at (55,-24) {DA3};
+\node[card] (c3)  at (65,-24) {MoGe};
+\node[card] (c4)  at (85,-24) {$\pi^3$\\{\tiny also seeds}};
+\node[card, fill=gray!12] (c5) at (75,-24) {laser\\{\tiny (test)}};
+\node[ours, b=21mm, font=\tiny] (ps)   at (104.5,-24) {\scriptsize Covisible plane search\\\tiny Triton, 2-view agreement};
+\node[ours, b=17mm, font=\tiny] (cons) at (127,-24) {\scriptsize Consensus check\\whole sequence};
+\node[ttl, font=\tiny\itshape] (tdrop) at (60,-17.2) {drop-in, tested};
+\node[ttl, font=\tiny\itshape] (tdef)  at (115.5,-17.2) {default};
+\node[grp, fit=(any)(cons)(tdrop)(tdef)] (cand) {};
+\node[ttl, anchor=south west] at (cand.north west) {Depth candidates $D_c$: any per-frame depth, no code change};
+\draw[black!40, densely dotted] (92,-18.3) -- (92,-29.5);
+\draw[a] (c4.east) -- (ps.west);
+\draw[a] (ref.south) -- (114,-12) -- (127,-12) -- (cons.north);
+% the fit and what follows
+\node[gs, b=34mm] (fit) at (50,-50) {\textbf{Planar Gaussian fit}, 10k steps\\{\tiny PGSR losses, gated pulls, outlines, point trust}};
+\node[gs]  (op)  at (90,-50)  {Outline pass\\{\tiny Gaussian fit, 3k steps}};
+\node[net] (sam) at (113,-50) {SAM~3\\{\tiny glass, chrome: detect, link, verify}};
+\node[ours, b=24mm] (anc) at (50,-67) {Evidence anchor\\{\tiny keeps fit where the search agrees}};
+\node[cls, b=21mm] (tsdf) at (82,-67) {Adaptive tiled TSDF\\{\tiny cleanup, denoise, light copy}};
+\node[io]  (mesh) at (106,-67) {Mesh};
+\draw[pull] (cand.south -| fit.north) -- node[lab, left=.6mm, align=right] {gated pull: one rule\\for every $D_c$ (judge)} (fit.north);
+\draw[a] (ps.south) -- (104.5,-36) -- (64,-36) -- node[lab, pos=.45, right] {start} (64,-45.25);
+\fill (90,-36) circle (.45mm); \draw[a] (90,-36) -- (op.north);
+\draw[a] (op) -- (sam);
+\draw[d] (sam.south) -- (113,-58.5) -- node[lab, above] {outlines} (60,-58.5) -- (60,-54.75);
+\draw[a] (fit.south) -- (anc.north); \draw[a] (anc) -- (tsdf); \draw[a] (tsdf) -- (mesh);
+% legend
+\node[net,  b=12mm, minimum height=4.5mm] (l1) at (126,-63)  {network};
+\node[ours, b=16mm, minimum height=4.5mm] (l2) at (143,-63) {our algorithm};
+\node[cls,  b=13mm, minimum height=4.5mm] (l3) at (126,-70) {classical};
+\node[gs,   b=15mm, minimum height=4.5mm] (l4) at (143,-70) {Gaussian fit};
+\node[slot=12mm, minimum height=4.5mm, font=\scriptsize] (l5) at (126,-77) {open slot};
+\end{tikzpicture}
+\caption{Model flow. Depth models are drop-in inputs, not fixed parts. Top: the first pass. Any number of depth networks
+are grounded to the SfM points the same way and compete per pixel in the photometric fusion. Bottom: the final recipe.
+Every per-frame depth, from a network, our plane search or any other source (here even the laser scan, as a test), is one
+more candidate $D_c$, and the fit's gated pull applies the same rule to all of them (Sec.~\ref{sec:pulls}), so a new
+model is added as a folder of depth maps, without code changes. The plane search also starts the fit and feeds the outline
+pass that SAM~3's glass and chrome outlines are placed with. Every arrow is a file (camera model, per-frame depth, mesh),
+so each box can be replaced.}
+\label{fig:pipeline}
+\end{figure*}
+
+Figure~\ref{fig:pipeline} shows the model flow and Fig.~\ref{fig:stages} what each stage contributes on one photo. Its input is an ordered set of photographs; object masks are optional
+(DTU uses the benchmark's masks; Tanks and Temples runs are whole-scene). Its output is a triangle mesh.
+
+\begin{figure*}[t]
+\centering
+\setlength{\tabcolsep}{.6pt}\renewcommand{\arraystretch}{.5}
+\begin{tabular}{*{8}{>{\centering\arraybackslash}p{.123\textwidth}}}
+\scriptsize Photo & \scriptsize MoGe & \scriptsize VGGT & \scriptsize DA3 & \scriptsize Fused + refined & \scriptsize Checked & \scriptsize Plane search & \scriptsize Final \\
+\includegraphics[width=\linewidth]{figures/stages/truck_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_moge.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_vggt.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_da3.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_refined.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_checked.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_anchor.png} \\
+\includegraphics[width=\linewidth]{figures/stages/truck_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_moge_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_vggt_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_da3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_refined_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_checked_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_anchor_zoom.png} \\
+\includegraphics[width=\linewidth]{figures/stages/dtu_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_moge.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_vggt.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_da3.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_refined.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_checked.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_fit.png} \\
+\includegraphics[width=\linewidth]{figures/stages/dtu_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_moge_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_vggt_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_da3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_refined_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_checked_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_fit_zoom.png} \\
+\end{tabular}
+\caption{What each stage contributes, on one photo of Truck (development, reference cameras; final = fit + anchor) and of
+DTU scan110 (test, estimated cameras; final = fit), with a zoom below each. Colour = depth (yellow near, purple far), on one
+histogram-equalised scale per row and per zoom; brightness follows the surface's shading so seams and bumps show; white =
+no depth. The networks are complete and smooth but blobby and inconsistent with each other; photometric fusion picks the
+sharpest per region but leaves seams between them; the checks remove what other views contradict; the plane search is
+sharp where it has texture and empty elsewhere; the Gaussian fit, pulled to the plane search and consensus where they agree
+across views, is both complete and sharp.}
+\label{fig:stages}
+\end{figure*}
+
+\subsection{Cameras from the images}
+SuperPoint~\cite{detone2018superpoint} keypoints at two scales are matched by LightGlue~\cite{lindenberger2023lightglue}
+between sequential and power-of-two-spaced frame pairs and passed to COLMAP's incremental mapper~\cite{schoenberger2016sfm}
+with one shared focal length. For wide-angle captures the mapper also estimates two radial distortion coefficients, and
+the photos are undistorted so that every later stage sees a pinhole camera. The principal point is fixed at the image
+centre; on DTU, whose principal point lies about 30 pixels from the centre, this is the main source of camera error
+(Section~\ref{sec:scale}).
+
+\subsection{Depth candidates and photometric fusion}
+Three networks predict depth for every frame: VGGT~\cite{wang2025vggt} in overlapping windows of 16 frames, Depth
+Anything~3~\cite{lin2025da3} given our cameras, and MoGe~\cite{wang2025moge} from single images. Each prediction $\hat D$ is
+\emph{grounded} to the sparse structure-from-motion points $\{(\mathbf{u}_k, z_k)\}$ visible in that frame by a robust
+scale and shift,
+\begin{equation}
+(a, b) = \arg\min_{a,b} \sum_k \rho\big(a \hat D(\mathbf{u}_k) + b - z_k\big), \qquad D = a\hat D + b,
+\end{equation}
+with $\rho$ a robust loss; frames whose fit collapses (relative anchor error above 3\%) are rejected. A photometric fusion then chooses, per pixel, the candidate whose depth
+gives the highest normalised cross-correlation (NCC) of $9\times9$ patches against the most similar neighbouring views,
+pooled over a window. The fused depth is refined by a plane sweep of $\pm0.6\%$ around it with slanted patches oriented by
+the depth's normals and sub-step parabolic interpolation. Finally a cross-view check projects each pixel into reference
+views spread over the sequence and drops it if more views see through it than support it within 1\%. A second, whole-sequence
+version of this check (\emph{consensus}) provides one of the depth candidates below.
+
+\subsection{Covisible plane search}
+Network depth is smooth but not accurate to the millimetre, and its errors differ from frame to frame. We therefore run
+our own multi-view stereo, a PatchMatch-style plane search~\cite{bleyer2011patchmatch,galliani2015gipuma} implemented as a
+Triton GPU kernel. It is seeded with the consensus depth and $\pi^3$~\cite{wang2025pi3}; slanted planes compete per pixel
+and propagate between neighbours, and a pixel is kept only if two views agree within 0.5\%. Source views are the 18
+frames sharing the most sparse points with the reference (covisibility), then filtered to a 10--35$^\circ$ baseline band.
+Choosing views by angle alone picks frames that see little of the same surface on large walk-around captures; on Barn
+covisible selection raised F from 41.1 to 48.9 with our cameras.
+
+\subsection{Planar Gaussian fit with gated candidate pulls}\label{sec:pulls}
+The depth that is meshed comes from a Gaussian fit to all photographs, implemented on gsplat~\cite{ye2025gsplat}. Following
+PGSR~\cite{chen2024pgsr}, each Gaussian is flattened, depth is rendered as the depth of its plane, and the loss combines a
+photometric L1+SSIM term (with per-photo exposure gain and offset) with PGSR's single-view normal consistency and
+multi-view geometric and photometric consistency terms. The fit starts from the checked first-pass point clouds and runs
+10{,}000 steps; SSIM uses the fused kernel of~\cite{mallick2024taming}, which is numerically equivalent and about 4\%
+faster.
+
+Unlike PGSR we add soft pulls towards \emph{candidate} depths $D_c$: the covisible plane search and the consensus depth.
+Each candidate pixel carries a static gate from its own agreement across the six nearest views, $g_c =
+s_c/(s_c+v_c)$, where $s_c$ counts views whose candidate depth supports the back-projected point within 0.5\% and $v_c$
+views that see past it ($g_c = 0.5$ where no neighbour observes it). A dynamic gate compares the candidate with the
+current rendered depth $D$ through the relative difference $e_c = |D_c - D|/D_c$. The pull is
+\begin{equation}
+\mathcal{L}_{\mathrm{prior}} = \frac{\sum_{c,\mathbf{u}} w_c(\mathbf{u})\, \min\!\big(e_c(\mathbf{u}), \epsilon\big)}
+{\sum_{c,\mathbf{u}} w_c(\mathbf{u})}, \qquad w_c = g_c \exp\!\big(-(e_c/\sigma)^2\big),
+\end{equation}
+with $\sigma = 0.5\%$ and $\epsilon = 1\%$, added to PGSR's loss with weight 1. A candidate therefore guides the fit where it is consistent
+across views and close to what the photographs support, and loses its vote where it is not. These gates act as a judge: they apply the same rule to every candidate, need nothing from it but per-frame depth, and hold no per-model weight, so any depth source, including networks not yet released, can be added as a further $D_c$ without code changes. Glass and chrome violate photometric consistency, so SAM~3~\cite{carion2025sam3}
+detects such objects; their outlines, linked across frames and verified, pool the candidates' agreement per object and
+re-align each candidate to the fit on a ring around it. Outlines never write depth themselves. Every 500 steps each Gaussian
+is scored by how many views support or see past it, and well-supported Gaussians are moved and pulled less.
+
+\subsection{Evidence anchor}
+The fit renders depth at every pixel, including sky and textureless background where no view matched. There the depth is
+wherever background Gaussians happened to settle, which changes between identical runs: six trainings on Barn spread over
+12.7 F-score points. Let $E_j$ be the checked
+evidence depth of frame $j$ (the plane search). A fitted pixel of frame $i$ outside $E_i$ is back-projected to a point
+$\mathbf{X}$ and projected into every other frame $j$ at depth $z_j$; it counts as supported if $|z_j - E_j|\le 0.01\,E_j$
+and as seen through if $z_j > 1.01\,E_j$. The pixel is kept if $S \ge 1$ and $S \ge T$, with $S$ and $T$ the numbers of
+supporting and see-through frames. On Barn this removes 25\% of fitted pixels (sky and far tree edges), keeps walls and roof, and
+reduces the spread of six trainings to 1.3 F. It is applied to whole-scene captures; with object masks the masks already
+remove background.
+
+\subsection{Meshing}
+Depth is fused into a truncated signed distance field~\cite{curless1996volumetric} on the GPU~\cite{zhou2018open3d}, with
+truncation at four voxels and a minimum of three observing frames. The voxel is set per region from the data: the depth is
+binned into cells $\kappa$, each keeps the finest pixel footprint any frame gives it, and each octree tile $t$ uses
+\begin{equation}
+v_t = \tfrac12 \operatorname*{median}_{\kappa \in t} \; \min_{i} \frac{z_i(\kappa)}{f_i},
+\end{equation}
+with $z_i$ the depth and $f_i$ the focal length of frame $i$: two samples per best-view pixel, the sampling theorem, with
+no parameter to tune. Tiles that exceed GPU memory
+split into octants. On Tanks and Temples the volume is the cube around the cameras whose half-size is 1.1 times the
+farthest camera's distance from their mean, the scene radius of~\cite{kerbl2023gaussian}; no benchmark crop or threshold is
+used. The mesh is cleaned: small pieces are removed unless enough of the frames that see them have agreeing depth, and
+small holes are filled. Object meshes (DTU) are then smoothed with Taubin's filter~\cite{taubin1995signal} and denoised
+by bilateral normal filtering~\cite{zheng2011bilateral} with vertex updates~\cite{sun2007fast}. Scene meshes (Tanks and
+Temples) are scored as a light copy: background that no camera is aimed at is trimmed, and faces are merged by quadric edge
+collapse~\cite{garland1997surface} with an error budget of each region's pixel footprint. All mesh stages run in memory linear in the face count, so scenes of 250 million faces fit in
+46\,GB of RAM; the Taubin filter is a re-implementation of Open3D's that is bit-identical but stores neighbours in a compact
+list.
+
+%=====================================================================================================================
+\section{Evaluation Protocol}
+\label{sec:protocol}
+
+\textbf{Data split.} All design decisions were made on development scenes: DTU scans 24, 37 and 63 and Tanks and Temples
+Truck and Ignatius. Barn and Caterpillar were added to development during the project to diagnose an outdoor failure; they
+are therefore reported as development scenes. The test scenes, DTU's other twelve scans and Tanks and Temples Meetingroom
+and Courthouse, were never used for tuning and were run once with the final pipeline.
+
+\textbf{Camera protocols.} Every result is reported twice. \emph{Estimated}: the cameras our pipeline estimates from the
+images. \emph{Calibrated/reference}: on DTU the dataset's calibrated intrinsics and poses; on Tanks and Temples the
+benchmark's reference structure-from-motion poses, with the points re-triangulated. Published peers use the second
+protocol.
+
+\textbf{Metrics.} DTU: the official Chamfer distance (mean of accuracy and completeness, observability mask, 20\,mm cap)
+from a Python port of the official evaluation; the mesh is aligned by a similarity fitted to the camera centres. Our port
+samples the mesh uniformly at random rather than on a per-triangle grid, which can shift scores slightly. We add
+\emph{shape Chamfer}, the same score after refining the alignment by scaled ICP, and the \emph{size error}, the scale that
+ICP removed. Tanks and Temples: F-score at the scene threshold with the uniform surface sampling of Gomez et
+al.~\cite{gomez2026blobs}, after the benchmark's trajectory alignment.
+
+\textbf{Peer re-run and noise.} We ran PGSR's public code with its own Tanks and Temples settings (30{,}000 iterations,
+its TSDF meshing) on the same images and both camera sets, on the same GPU (an RTX~4090, 24\,GB). Our re-run reproduces the published
+uniform-sampling Barn score~\cite{gomez2026blobs} (66.0 against 65), and three trainings on Barn differ by at most
+0.2 F. Our own pipeline is less repeatable: identical Truck runs differ by up to 2.4 F, so differences smaller than that
+are not claimed. DTU differences under 0.015\,mm are treated as ties.
+
+%=====================================================================================================================
+\section{Results}\label{sec:results}
+
+\subsection{DTU}
+
+\begin{table}[t]
+\centering
+\caption{DTU test scans (never used for tuning): official Chamfer (mm), shape Chamfer after scaled ICP (mm) and size
+error (\%), with cameras estimated from the images and with DTU's calibrated cameras.}
+\label{tab:dtu}
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{l ccc ccc}
+\toprule
+& \multicolumn{3}{c}{Estimated cameras} & \multicolumn{3}{c}{Calibrated cameras} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Scan & Chamfer & Shape & Size & Chamfer & Shape & Size \\
+\midrule
+40  & 0.457 & 0.282 & $+0.20$ & 0.282 & 0.262 & $-0.02$ \\
+55  & 0.440 & 0.273 & $+0.11$ & 0.309 & 0.276 & $-0.07$ \\
+65  & 0.790 & 0.450 & $+0.72$ & 0.459 & 0.435 & $-0.07$ \\
+69  & 0.520 & 0.419 & $-0.32$ & 0.411 & 0.402 & $-0.10$ \\
+83  & 1.855 & 0.897 & $+1.74$ & 0.970 & 0.904 & $+0.27$ \\
+97  & 0.790 & 0.566 & $-0.86$ & 0.550 & 0.554 & $+0.12$ \\
+105 & 0.836 & 0.474 & $+0.57$ & 0.486 & 0.457 & $+0.06$ \\
+106 & 0.595 & 0.312 & $-0.08$ & 0.338 & 0.311 & $-0.03$ \\
+110 & 0.640 & 0.424 & $+0.32$ & 0.450 & 0.440 & $+0.31$ \\
+114 & 0.418 & 0.283 & $+0.17$ & 0.283 & 0.276 & $+0.03$ \\
+118 & 0.511 & 0.314 & $-0.00$ & 0.335 & 0.311 & $-0.05$ \\
+122 & 0.533 & 0.317 & $+0.42$ & 0.358 & 0.336 & $-0.05$ \\
+\midrule
+Mean & \textbf{0.699} & 0.418 & $|0.46|$ & \textbf{0.436} & 0.414 & $|0.10|$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{DTU mean Chamfer (mm) over all 15 scans, as published methods report it. Ours is scored with DTUeval-python's
+own mesh sampling; three of the 15 scans were our development scans.}
+\label{tab:dtu_peers}
+\begin{tabular}{l c c}
+\toprule
+Method & Cameras & Chamfer \\
+\midrule
+3DGS~\cite{kerbl2023gaussian} & calibrated & 1.96 \\
+SuGaR~\cite{guedon2024sugar} & calibrated & 1.33 \\
+NeuS~\cite{wang2021neus} & calibrated & 0.84 \\
+2DGS~\cite{huang2024twodgs} & calibrated & 0.80 \\
+GOF~\cite{yu2024gof} & calibrated & 0.74 \\
+Neuralangelo~\cite{li2023neuralangelo} & calibrated & 0.61 \\
+PGSR~\cite{chen2024pgsr} & calibrated & 0.53 \\
+\midrule
+Ours & calibrated & \textbf{0.456} \\
+Ours & \textbf{estimated} & 0.752 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:dtu} lists every test scan: mean Chamfer 0.436\,mm with the calibrated cameras and 0.699\,mm with
+cameras estimated from the images. For the comparison with published methods (Table~\ref{tab:dtu_peers}) we score all
+15 scans with DTUeval-python's own sampling, as they do: 0.456\,mm calibrated, below every published calibrated mean,
+and 0.752\,mm estimated, still below 2DGS and GOF \emph{with} calibration. Our default sampling differs from DTUeval's
+by at most 0.006\,mm in any mean. Compared with the previous version of the Gaussian recipe (angle-selected plane search, no fused SSIM), the final
+recipe improved 14 of the 24 scan--protocol pairs, tied 9 and worsened one (scan65 calibrated, $+0.026$\,mm); means
+fell from 0.717 to 0.699 (estimated) and from 0.452 to 0.436 (calibrated).
+
+
+\begin{figure*}[t]
+\centering
+\setlength{\tabcolsep}{.6pt}\renewcommand{\arraystretch}{.5}
+\begin{tabular}{*{8}{>{\centering\arraybackslash}p{.122\textwidth}}}
+\multicolumn{8}{l}{\scriptsize\textbf{Meetingroom}: Photo, Plane search, Gaussian fit, Anchored (final) (whole frame, then zoom)} \\
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_fit.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_fit_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_anchor.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_anchor_zoom.png} \\
+\multicolumn{8}{l}{\scriptsize\textbf{DTU scan65}: Photo, Plane search, Previous recipe, Final fit (whole frame, then zoom)} \\
+\includegraphics[width=\linewidth]{figures/stages/scan65_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_previous.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_previous_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_fit.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_fit_zoom.png} \\
+\multicolumn{8}{l}{\scriptsize\textbf{DTU scan69}: Photo, Plane search, Previous recipe, Final fit (whole frame, then zoom)} \\
+\includegraphics[width=\linewidth]{figures/stages/scan69_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_previous.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_previous_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_fit.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_fit_zoom.png} \\
+\end{tabular}
+\caption{Known failures, depth coloured by distance (yellow near) with white = no depth; each stage whole and zoomed.
+Meetingroom (test): the plane search has no depth on white walls, so the anchor removes walls the Gaussian fit had.
+DTU scan65 and scan69 (test): where the plane search is empty, nothing holds the fit late in training; the cranium
+develops facets and the figure separates from its base (white gap), which the previous recipe did not.}
+\label{fig:failures}
+\end{figure*}
+
+\subsection{Scale versus shape}
+\label{sec:scale}
+
+The two halves of Table~\ref{tab:dtu} come from the same images, the same pipeline and differ only in the cameras. Their
+mean Chamfer differs by 0.26\,mm, yet the shape Chamfer differs by at most 0.020\,mm on any scan (0.011\,mm on average) and its mean by
+0.004\,mm: the surfaces are the same, and the entire gap is where and how large the mesh is placed. The size error is
+$|0.46|\%$ on average with estimated cameras against $|0.10|\%$ with calibrated ones. A 0.5\% scale error on an object
+100\,mm across displaces its outer surface by about 0.25\,mm, the same order as the differences between published methods
+in Table~\ref{tab:dtu_peers}. Across scans, the Chamfer gap correlates with the absolute size error (Pearson 0.90, driven
+mostly by scan83, whose estimated mesh is 1.74\% too large: Chamfer 1.855 against 0.970\,mm with the same shape score,
+0.897 against 0.904; Spearman 0.54). The remainder is rotation: the official alignment fits a similarity to the camera
+centres, which lie on a cap about 600\,mm from the object, and a small orientation bias from the unmodelled principal
+point turns into millimetres at the object. With the true intrinsics and our poses, aligning by the camera orientations
+instead of their centres brings an earlier version of our pipeline from 0.818 to 0.594\,mm, against 0.556\,mm with the
+true poses.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/scale_shape.pdf}
+\caption{DTU test scans: official Chamfer (circles) and shape Chamfer after scaled ICP (squares), with estimated (filled)
+and calibrated (open) cameras. Chamfer depends on the cameras; shape does not.}
+\label{fig:scale}
+\end{figure}
+
+Figure~\ref{fig:scale} shows this per scan. DTU Chamfer is therefore a sound measure of surface quality only when every method is placed with the same, accurate
+cameras. For calibration-free or pose-free methods it mixes in a calibration error that a different alignment (a global
+similarity, median-depth scaling, ICP) removes to a different degree, so numbers from different alignment protocols are
+not comparable. We recommend reporting the official Chamfer, the shape Chamfer after a scaled alignment, and the size
+error side by side, under both camera protocols.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/ablation_heatmap.pdf}
+\caption{Every change tried on the final Gaussian pass: F-score change against its control on each Tanks and Temples
+development scene, with our cameras and the reference cameras. Blue: better; red: worse. Bold numbers exceed the
+scene's measured run-to-run spread (Truck 2.4, Ignatius 0.7, Caterpillar 2.0, Barn 12.7 F without the anchor and 1.3
+with it); faded cells with plain numbers do not. The two anchor rows are measured on the same trained depth and have no training noise.
+Bold labels: adopted.}
+\label{fig:ablation}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/stage_accuracy.pdf}
+\caption{What each stage's depth is worth, against the laser scan: on every pixel where the scan sees surface (51--82
+sampled photos per scene, reference cameras), the share where the stage's depth is within the benchmark's threshold
+$\tau$, off by more, or absent. No network alone reaches 21\%; the checks keep depth only where views agree; the plane
+search is the most accurate input but leaves a quarter to half empty; the Gaussian fit, pulled toward it, is complete and
+right on 29--47\%; the anchor then removes depth that is mostly wrong.}
+\label{fig:stage_accuracy}
+\end{figure*}
+
+\subsection{Tanks and Temples}
+
+\begin{table}[t]
+\centering
+\caption{Tanks and Temples F-score (\%, uniform sampling~\cite{gomez2026blobs}). PGSR was re-run here with the same
+images and cameras. Dev: used for decisions; test: run once.}
+\label{tab:tnt}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{l l cc cc}
+\toprule
+& & \multicolumn{2}{c}{Estimated cameras} & \multicolumn{2}{c}{Reference cameras} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Scene & Split & Ours & PGSR & Ours & PGSR \\
+\midrule
+Truck       & dev  & \textbf{65.34} & 61.43 & \textbf{66.21} & 62.81 \\
+Ignatius    & dev  & \textbf{84.77} & 82.44 & \textbf{84.28} & 79.26 \\
+Caterpillar & dev  & \textbf{56.36} & 46.91 & \textbf{54.19} & 45.76 \\
+Barn        & dev  & 50.20 & \textbf{53.14}$^\ast$ & 60.92 & \textbf{66.01}$^\ast$ \\
+Meetingroom & test & \textbf{38.91} & 33.00 & \textbf{36.73} & 33.84 \\
+Courthouse  & test & \textbf{42.28} & 28.57 & \todo{--} & 25.14 \\
+\bottomrule
+\end{tabular}\\[1pt]
+{\footnotesize $^\ast$Mean of three trainings (spread 0.2).}
+\end{table}
+
+\begin{figure}[t]
+\centering\setlength{\tabcolsep}{1pt}
+\begin{tabular}{@{}cc@{}}
+\footnotesize Ours & \footnotesize PGSR \\
+\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_ours_precision.png} &
+\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_pgsr_precision.png} \\
+\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_ours_recall.png} &
+\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_pgsr_recall.png} \\
+\end{tabular}
+\caption{Meetingroom (test), both with our cameras, from one benchmark camera. Top: each surface coloured by distance to
+the laser scan, blue-grey within $\tau$ (1\,cm), orange to red from $\tau$ to $3\tau$ and beyond. Bottom: the laser scan,
+red where the surface did not come within $\tau$. PGSR's walls and floor look complete but lie mostly beyond $\tau$
+(precision 35\%); ours leaves them open and keeps what it is sure of (62\%). Both miss most of the room (recall 28 and
+31\%).}
+\label{fig:errors}
+\end{figure}
+
+Figure~\ref{fig:stage_accuracy} shows where the accuracy comes from. Against the laser scan, single networks put 2--20\%
+of pixels within $\tau$, and photometric fusion barely more; the Gaussian fit, starting from and pulled toward the
+covisible plane search, raises this to 29--47\% with every pixel filled. Meshed directly, the first pass's checked depth
+scores F 14--36 on these scenes; the Gaussian fit scores 48--85.
+
+Table~\ref{tab:tnt} compares our final pipeline with PGSR re-run on the same cameras. With estimated cameras we exceed PGSR
+on Truck (+3.9), Ignatius (+2.3), Caterpillar (+9.5) and the test scenes Meetingroom (+5.9) and Courthouse (+13.7); with the reference cameras by
++3.4, +5.0, +8.4 and +2.9. Each margin exceeds the run-to-run noise we measured on that scene (up to 2.4 F on Truck,
+0.7 on Ignatius); the test scenes were run once. PGSR is better on Barn, by 2.9 and 5.1
+points. The gains are mostly precision: with our cameras, precision is 69.1 against 59.3\% on Truck, 46.9 against 35.3\% on
+Caterpillar, 62.1 against 35.4\% on Meetingroom and 42.8 against 22.6\% on Courthouse, at recall within 3 points of PGSR's (Fig.~\ref{fig:errors}); on Barn our recall is 7 points
+lower. \todo{Courthouse, our pipeline with reference cameras: running.}
+
+PGSR's camera protocol matters less to it than one might expect: on Truck and Meetingroom it scores slightly higher with
+reference cameras, on Ignatius and Caterpillar slightly higher with ours, and only on Barn does the reference solution help
+it much (+12.9). We see the same Barn pattern (+10.7): our estimated Barn cameras sit 2.1\,cm (median) from the reference
+over a 47\,m trajectory, against 0.3\,cm on Truck, and the difference is the cameras, not the reconstruction.
+
+
+
+\begin{figure*}[t]
+\centering
+\setlength{\tabcolsep}{0pt}
+\begin{tabular}{*{4}{>{\centering\arraybackslash}p{.25\textwidth}}}
+\scriptsize Input photo & \scriptsize First pass & \scriptsize Final recipe & \scriptsize Final recipe, shaded
+\end{tabular}\\[1pt]
+\includegraphics[width=\textwidth]{figures/handheld/handheld.png}
+\caption{A hand-held phone capture: a 60-second video of an RC car body, walked around by hand (349 frames, no
+calibration, a focal length per frame), seen from two of the video's own cameras. The first pass (network depth fused,
+refined and checked) leaves the dark, glossy shell in fragments; the final recipe, unchanged from the benchmarks, closes
+it into one surface. The shaded column shows the geometry without its colours, so texture cannot hide holes; the faint
+white lines are texture seams. No reference scan exists, so this capture is shown, not scored.}
+\label{fig:handheld}
+\end{figure*}
+
+\textbf{A hand-held capture.} The benchmarks come with calibrated or reference cameras to compare against; a casual
+capture has none. Fig.~\ref{fig:handheld} shows the pipeline on a 60-second phone video of an RC car body, walked around
+by hand in a lab (349 frames, object masks supplied by the user). Every camera, including a focal length per frame to
+follow the phone's autofocus, comes from the images; the recovered path circles the object twice at two heights. The
+first pass leaves the dark, glossy shell in fragments, as specular, textureless surfaces defeat photometric matching; the
+Gaussian recipe of the benchmarks, unchanged, closes it into one surface whose shading shows the panel lines, vents and
+wheel arches of the photographs.
+
+\textbf{Time.} On Truck (251 photos, one RTX~4090), from photographs to the trained model, counting camera estimation
+(4.5 min), every depth network and the final Gaussian fit (7.8 min), our pipeline takes 24 minutes; PGSR's training alone, given cameras, takes 31.5 minutes
+on the same GPU, before its own structure from motion. Meshing is slower in ours (about 5 against 1.3 minutes) because it
+fuses at a much finer voxel.
+
+
+\subsection{What helped, and what did not}\label{sec:ablation}
+
+
+Figure~\ref{fig:ablation} shows every change we tried on the final Gaussian pass, scored on all four development scenes
+under both protocols. A change was adopted only if it helped or tied everywhere. The fused SSIM kernel is numerically
+equivalent and ties everywhere, so it was kept for its speed. The evidence anchor only removes depth, so it can be measured
+on the same trained depth with no retraining noise. It raises precision where the fit put surface in the sky or on
+unobserved background (Caterpillar $+3.3$ and $+3.1$, Truck $+0.9$ and $+1.1$), leaves Ignatius unchanged, and costs Barn
+0.8 with reference cameras. On Truck it removes the sheets the fit left in the sky and behind the truck; the cost is small holes in glass
+and openings (supplement, S4). A variant that also accepts the consensus depth as evidence was no better on any of the eight
+scene--protocol pairs.
+
+Techniques from recent peers, reimplemented in our pass, often helped Truck or Ignatius and then failed on
+Caterpillar or Barn. AmbiSuR's ray-colour variance cost Caterpillar 5--6 F under both protocols and Barn 14 with reference
+cameras, and selective Adam cost Caterpillar 4 under both protocols, all beyond the measured spread. On Barn, whose
+unanchored spread is large, the 2$\sigma$ truncation ($-6$ to $-9$), the Mip-Splatting 3D filter and Depth Anything~3 as a
+third pull ($-3$ to $-6$) lost under both protocols but within that spread. Only scoring every candidate on every scene
+catches these.
+
+\textbf{Adding and removing depth networks.} With $\pi^3$, MoGe, Depth Anything~3 and VGGT added to the final recipe's two
+candidates (the plane search and the consensus depth), every development score stays within the measured noise under both
+protocols: with one candidate kept per pixel, Tanks and Temples F differs by $-1.1$ to $+0.3$ on all eight scene--protocol
+pairs and DTU Chamfer by at most 0.006\,mm on all six; the gated mean, our default, also ties on all eight Tanks and
+Temples pairs. An earlier recipe lost about 3 F on Truck with similar helpers. Removing the strongest candidate, the plane
+search, costs every pair beyond noise: Truck $-4.5$ and $-5.2$, Ignatius $-1.6$ and $-2.1$, Caterpillar $-9.4$ and $-8.6$,
+Barn $-3.2$ and $-5.0$ (our and reference cameras). Accuracy therefore rests on the best source present, and a weak
+source added beside it costs nothing.
+
+
+\subsection{Engineering for scale}
+Tanks and Temples meshes at the voxel our rule selects reach 110 million faces on Truck and 250 million on Meetingroom.
+Every mesh stage was rewritten to run in memory linear in the face count and, where the GPU is used, to reproduce the CPU
+result bit for bit (components, hole filling, orientation, filtering and the object vote; supplement,
+S8). Peak memory of the cleanup on Truck fell from
+34 to 15.5\,GB with byte-identical output.
+
+%=====================================================================================================================
+\section{Limitations}\label{sec:limitations}
+
+\textbf{Barn.} PGSR remains better on Barn under both protocols. Longer training (30{,}000 steps) and longer
+densification did not close the gap, although our Gaussians stop near 380{,}000 where PGSR reaches 1.16 million. The
+laser test locates it in the depth sources: with the laser rendered into each photograph as one more candidate, the same
+training and meshing reach 58.08 F with our cameras, above PGSR's 53.14. On Barn's dark roof and vegetation none of our
+depth sources puts more than 18\% of the flat pixels within $\tau$ (the plane search; the trained fit 33--41\%), so a better
+depth network is the direct fix.
+
+\textbf{Indoor captures.} On Meetingroom large white walls, carpet and ceiling are missing. Part of this is a background
+trim we apply to the light copy of the mesh that is scored: it assumes the cameras look inward at a common point, which is
+false for a room captured from its middle; without it Meetingroom scores 41.4 instead of 38.9 (supplement, S2). Because Meetingroom is a
+test scene we report the trimmed number and leave the fix to be validated on development data.
+
+
+\textbf{DTU defects.} On scan65 the cranium shows small facets and on scan69 gaps appear where the object meets its base
+(Fig.~\ref{fig:failures}).
+Both arise late in training; stopping on held-out photo error or cross-view agreement did not remove them without harming
+Truck.
+
+\textbf{Scale of scenes.} Courthouse (1{,}106 photos) is near our memory limit: its mesh reaches 331 million faces, and
+denoising it runs on the CPU within 46\,GB without headroom. Larger captures will need meshing in sections.
+
+\textbf{A better network helps where the fit is weakest, and only partly.} Adding networks is safe
+(Section~\ref{sec:ablation}) because the closeness gate lets no candidate pull far from the current fit. To test whether a
+better network would raise the score, we added the laser scan itself, rendered into every photograph, as one more
+candidate on the development scenes (our cameras). The gates admit it, and the depth the fit is pulled towards becomes
+right within the benchmark's threshold on 55--62\% of flat pixels instead of 33--46\% for the trained fit. The meshes gain
+most where our sources are weakest: Barn $+7.9$ F (50.20 to 58.08), Caterpillar $+1.9$ (56.36 to 58.29), while Truck
+(65.06 against 65.34) and Ignatius (84.54 against 84.77) tie. Training follows the pull only partly: with the laser, the
+trained depth's median error falls by 7--12\% on Truck, Ignatius and Caterpillar, although the target's error is about
+half the fit's. A source no better than ours, the laser with 1\% depth error (within $\tau$ on 11--15\% of flat pixels, against
+the plane search's 15--33\%), neither helps nor hurts: Truck 65.98, Ignatius 85.00, Caterpillar 56.59, Barn 50.84. A pull
+whose strength follows each source's measured reliability is the next step.
+
+\textbf{Test set size.} Two Tanks and Temples test scenes and twelve DTU scans are a small sample; we report every one.
+
+%=====================================================================================================================
+\FloatBarrier
+\section{Conclusion}\label{sec:conclusion}
+
+A pipeline that starts from photographs alone can match or exceed a strong calibrated surface method on most Tanks and
+Temples scenes and reach sub-millimetre DTU Chamfer, provided depth networks are used as candidates checked against the
+photographs rather than as the final geometry. Because every network enters through the same gates, adding four more
+changed no development score beyond noise, and a better source, the laser scan itself, raised the weakest scene by 7.9 F.
+Comparing such pipelines, however, requires separating calibration from
+reconstruction: on DTU the difference between estimated and calibrated cameras is entirely scale and placement, while the
+recovered shape is identical. Reporting shape and size error alongside Chamfer, and every result under both camera
+protocols, makes calibration-free and calibrated methods comparable.
+
+\section*{Acknowledgments}
+This work builds on open-source code and models credited in the project's third-party notices, including COLMAP, Open3D,
+gsplat, VGGT, Depth Anything~3, MoGe, $\pi^3$, SAM~3, SuperPoint, LightGlue and PGSR.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

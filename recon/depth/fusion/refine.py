@@ -74,21 +74,29 @@ def main() -> None:
     centre = a.steps // 2
     penalty = a.penalty * (offsets / a.range) ** 2
 
-    def sweep(depth: np.ndarray, index: int, number: int) -> np.ndarray:
-        """One plane sweep of the frame's object pixels around their current depth."""
-        height, width = depth.shape
+    def scores(depth: np.ndarray, index: int, number: int):
+        """The GPU part of one sweep: NCC of the object pixels at every depth tried (None if the frame has none)."""
         mask = (cv2.imread(str(a.masks_dir / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127) & (depth > 0)
         grid = np.zeros_like(mask)
         grid[::a.stride, ::a.stride] = True
         v, u = np.nonzero(mask & grid)
         if not len(u):
-            return depth
+            return None
         base = T(depth[v, u])
         normals = T(camera_normals(depth, intrinsics[number])[v, u]) if a.slanted else None
+        shared, tu, tv = {}, T(u), T(v)                 # the reference patch, computed once for all offsets
+        return mask, grid, v, u, [ncc_scores(images, index, near[index], K, R, t, base * float(np.exp(offset)),
+                                             tu, tv, a.radius, normals=normals, cache=shared).cpu().numpy() for offset in offsets]
+
+    def sweep(depth: np.ndarray, index: int, number: int, scored=None) -> np.ndarray:
+        """One plane sweep of the frame's object pixels around their current depth (`scored`: its GPU part, if done)."""
+        scored = scored if scored is not None else scores(depth, index, number)
+        if scored is None:
+            return depth
+        mask, grid, v, u, ncc = scored
+        height, width = depth.shape
         cost = np.empty((a.steps, height, width), np.float32)
-        for k, offset in enumerate(offsets):
-            score = ncc_scores(images, index, near[index], K, R, t, base * float(np.exp(offset)),
-                               T(u), T(v), a.radius, normals=normals).cpu().numpy()
+        for k, score in enumerate(ncc):
             values = np.zeros((height, width), np.float32)
             values[v, u] = score
             cost[k] = pool(values, mask & grid, a.window) - penalty[k]
@@ -109,19 +117,36 @@ def main() -> None:
 
     a.output_dir.mkdir(parents=True, exist_ok=True)
     reports = []
+    def finish(index, number, original, depth):
+        object_pixels = (cv2.imread(str(a.masks_dir / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127) & (original > 0)
+        changed = object_pixels & (depth != original)
+        np.save(a.output_dir / f'{number:08d}_grounded.npy', depth)
+        ratio = np.abs(np.log(np.where(changed, depth / np.where(changed, original, 1), 1)))
+        return {'frame': number, 'object_pixels': int(object_pixels.sum()), 'moved': int(changed.sum()),
+                'median_change_pct': float(np.median(ratio[changed]) * 100) if changed.any() else 0.}
+
     with torch.inference_mode():
-        for index in bar(available, desc='Photometric refinement', unit='frame'):
-            number = numbers[index]
-            depth = np.load(a.depth_dir / f'{number:08d}_grounded.npy').astype(np.float32)
-            original = depth.copy()
-            for _ in range(a.passes):
-                depth = sweep(depth, index, number)
-            object_pixels = (cv2.imread(str(a.masks_dir / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127) & (original > 0)
-            changed = object_pixels & (depth != original)
-            np.save(a.output_dir / f'{number:08d}_grounded.npy', depth)
-            ratio = np.abs(np.log(np.where(changed, depth / np.where(changed, original, 1), 1)))
-            reports.append({'frame': number, 'object_pixels': int(object_pixels.sum()), 'moved': int(changed.sum()),
-                            'median_change_pct': float(np.median(ratio[changed]) * 100) if changed.any() else 0.})
+        if a.passes == 1:
+            # Frames are independent with one pass: each frame's CPU work (pooling, choosing, saving) runs on a worker
+            # while the GPU scores the next frame. The same operations in the same order per frame, so the output is
+            # bit for bit what the sequential loop wrote (2026-11-12; about 30% of a frame was CPU work).
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(1) as worker:
+                pending = []
+                for index in bar(available, desc='Photometric refinement', unit='frame'):
+                    number = numbers[index]
+                    depth = np.load(a.depth_dir / f'{number:08d}_grounded.npy').astype(np.float32)
+                    scored = scores(depth, index, number)
+                    pending.append(worker.submit(lambda i=index, n=number, d=depth, s=scored: finish(i, n, d.copy(), sweep(d, i, n, s) if s is not None else d)))
+                reports = [f.result() for f in pending]
+        else:
+            for index in bar(available, desc='Photometric refinement', unit='frame'):
+                number = numbers[index]
+                depth = np.load(a.depth_dir / f'{number:08d}_grounded.npy').astype(np.float32)
+                original = depth.copy()
+                for _ in range(a.passes):
+                    depth = sweep(depth, index, number)
+                reports.append(finish(index, number, original, depth))
     moved = sum(row['moved'] for row in reports) / max(sum(row['object_pixels'] for row in reports), 1)
     summary = {'method': 'aggregated photometric plane sweep around fused depth', 'range': a.range, 'passes': a.passes,
                'steps': a.steps, 'window': a.window, 'penalty': a.penalty, 'margin': a.margin,

@@ -35,7 +35,7 @@ MOBILEBRICK_PUBLISHED = [  # method, poses, F1@2.5, F1@5, chamfer mm, time per o
 DTU_PUBLISHED = [  # method, cameras, chamfer mm, time per scan
     ('3DGS', 'given', 1.96, '11 min'), ('NeRF', 'given', 1.49, '>12 h'), ('SuGaR', 'given', 1.33, '~1 h'),
     ('VolSDF', 'given', 0.86, '>12 h'), ('NeuS', 'given', 0.84, '>12 h'), ('2DGS', 'given', 0.80, '19 min'),
-    ('GOF', 'given', 0.74, '1–2 h'), ('QGS', 'given', 0.73, '50 min'), ('Neuralangelo', 'given', 0.61, '>128 h'),
+    ('GOF', 'given', 0.74, '1–2 h'), ('QGS', 'given', 0.54, '50 min'), ('Neuralangelo', 'given', 0.61, '>128 h'),
     ('PGSR', 'given', 0.53, '1 h'), ('DiGS', 'given', 0.46, '1.2 h'),
     ('Voxurf', 'COLMAP poses, true intrinsics', 3.48, '—'),
     ('Voxurf + PoRF', 'COLMAP poses refined, true intrinsics', 0.85, '+2.5 h'),
@@ -49,7 +49,7 @@ TNT_PUBLISHED = [  # method, per-scene F-score (TNT_SCENES order), published mea
     ('DiGS', (.68, .42, .25, .83, .28, .61), .51, '—'),
 ]  # means as published (2DGS's own table reports .30 although its rounded scene values average .26)
 SOURCES = """Sources: MobileBrick (Li et al., CVPR 2023, Table 2); PoRF (Bian et al., ICLR 2024, Tables 2 and 4);
-2DGS (Huang et al., SIGGRAPH 2024, Tables 1 and 2); QGS (Zhang et al., 2024); DiGS ("Accurate and Complete
+2DGS (Huang et al., SIGGRAPH 2024, Tables 1 and 2); QGS (Zhang et al., ICCV 2025, Tables 1 and 2: DTU 0.54 mm, T&T mean F1 0.50 - the 2024 arXiv version's DTU 0.73 is superseded); DiGS ("Accurate and Complete
 Surface Reconstruction from 3D Gaussians via Direct SDF Learning", 2025, Tables I and II). Times are as reported
 by each paper, on their hardware."""
 

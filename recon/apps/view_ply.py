@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Open a mesh or point cloud in Open3D's native viewer, in its own colours.
+"""Open a mesh or point cloud in a native viewer, in its own colours.
 
-    make view_ply PATH=runs/real/mobilebrick_sweep_support/jeep/mesh/object.ply
-    python3 -m recon.apps.view_ply path/to/file.{ply,glb,obj}
+    make view_ply PLY=runs/tnt_diag/fix/Barn_cvplanar_freea0.5/mesh/scene.ply
+    python3 -m recon.apps.view_ply path/to/file.{ply,glb,obj} [--open3d]
+
+PLY files open in CloudCompare when it is installed (2026-11-16): it stores a mesh compactly, so the full leak-free
+Tanks and Temples meshes open without decimation (Barn, 253M faces: 5.6 GB of memory, 32 s to load), where Blender
+reached 51 GB and Open3D's double-precision copy needs about 13 GB plus the GPU buffers. Drawing a mesh that size
+still needs several GB of GPU memory, so the largest ones are best opened while no training holds the GPU.
+Textured .glb/.obj models, or any file with --open3d or without CloudCompare, open in Open3D:
 
 The viewer (Open3D's O3DVisualizer) renders on the GPU with OpenGL, so full
 meshes and multi-million-point clouds stay interactive without decimation.
@@ -14,6 +20,8 @@ mouse: left drag rotates, right drag pans, wheel zooms.
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -48,13 +56,63 @@ def load(path: Path):
     return cloud, f'{len(cloud.points):,} points'
 
 
+def ply_size(path: Path) -> str:
+    """Element counts from a PLY header, without reading the data."""
+    counts = {}
+    with open(path, 'rb') as f:
+        for raw in f:
+            line = raw.decode('ascii', 'replace').split()
+            if line[:1] == ['element'] and len(line) == 3:
+                counts[line[1]] = int(line[2])
+            if line[:1] == ['end_header']:
+                break
+    if counts.get('face'):
+        return f"{counts['face']:,} faces"
+    return f"{counts.get('vertex', 0):,} points"
+
+
+SNAP_LEAKS = ('GTK_PATH', 'GTK_EXE_PREFIX', 'GTK_IM_MODULE_FILE', 'GDK_PIXBUF_MODULE_FILE', 'GDK_PIXBUF_MODULEDIR',
+              'GIO_MODULE_DIR', 'GSETTINGS_SCHEMA_DIR', 'LOCPATH')
+
+
+def clean_environment(environment: dict) -> dict:
+    """The environment without what a snap-packaged parent (VS Code's terminal) injects.
+
+    2026-11-16: from VS Code's snap terminal, CloudCompare loaded the snap's own libraries through GTK_PATH and friends
+    and died with `symbol lookup error: /snap/core20/.../libpthread.so.0: undefined symbol: __libc_pthread_init`.
+    The snap keeps the user's original values as NAME_VSCODE_SNAP_ORIG; those are restored."""
+    clean = {k: v for k, v in environment.items() if k not in SNAP_LEAKS and not k.startswith('SNAP')}
+    for key, value in environment.items():
+        if key.endswith('_VSCODE_SNAP_ORIG'):
+            name = key[:-len('_VSCODE_SNAP_ORIG')]
+            clean.pop(key, None)
+            if value:
+                clean[name] = value
+            else:
+                clean.pop(name, None)
+    return clean
+
+
+def external_viewer(path: Path, prefer_open3d: bool = False) -> list[str] | None:
+    """The CloudCompare command for a PLY file, or None to use Open3D."""
+    if prefer_open3d or path.suffix.lower() != '.ply':
+        return None
+    viewer = shutil.which('CloudCompare') or shutil.which('cloudcompare')
+    return [viewer, str(path)] if viewer else None
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('path', type=Path)
     p.add_argument('--point-size', type=int, default=2)
+    p.add_argument('--open3d', action='store_true', help='Use Open3D even when CloudCompare is installed')
     a = p.parse_args()
     if not a.path.is_file():
         p.error(f'No such file: {a.path}')
+    command = external_viewer(a.path, a.open3d)
+    if command:
+        print(f'{a.path.name}: {ply_size(a.path)}, opening in CloudCompare')
+        os.execve(command[0], command, clean_environment(dict(os.environ)))
     geometry, summary = load(a.path)
     print(f'{a.path.name}: {summary}')
     o3d.visualization.draw(geometry, title=f'{a.path.name}: {summary}',

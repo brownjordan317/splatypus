@@ -1,0 +1,382 @@
+\documentclass[conference]{IEEEtran}
+% Supplementary material for main.tex (no page limit). Build: latexmk -pdf supplementary.tex
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage[hidelinks]{hyperref}
+\begin{document}
+\title{Supplementary Material:\\Splatypus: Calibration-Free Surface Reconstruction from Photographs}
+\author{\IEEEauthorblockN{Jordan Brown}\IEEEauthorblockA{ME566 Course Project\\M.S. Computer Science, University of North Dakota}}
+\maketitle
+
+\section*{Overview}
+This supplement shows the material behind the paper's figures in full: every stage's depth on one photo of a development
+and a test scene (S1), the same trace on the indoor test scene Meetingroom (S2) and on the two DTU scans with the known
+defects (S3), the evidence anchor on all four Tanks and Temples development scenes (S4), the final recipe on the same
+scenes (S5), every DTU test scan under both camera protocols (S6), a hand-held phone capture (S7) and how the
+meshing scales (S8). Depth is coloured by distance (yellow near, purple far; histogram-equalised on one scale per figure and per zoom) and
+brightened by its surface shading; meshes are shaded by their normals; white or magenta marks pixels with no depth or no
+surface. Labels burned into the renders are the
+internal run names; the captions give their meaning.
+
+\section*{S1. Every stage on one photo}
+
+\begin{figure*}[p]
+\centering
+\setlength{\tabcolsep}{.6pt}\renewcommand{\arraystretch}{.5}
+\begin{tabular}{*{6}{>{\centering\arraybackslash}p{.163\textwidth}}}
+\scriptsize Photo & \scriptsize MoGe & \scriptsize VGGT & \scriptsize DA3 & \scriptsize Fused & \scriptsize Refined \\
+\includegraphics[width=\linewidth]{figures/stages/truck_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_moge.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_vggt.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_da3.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_fused.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_refined.png} \\
+\includegraphics[width=\linewidth]{figures/stages/truck_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_moge_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_vggt_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_da3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_fused_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_refined_zoom.png} \\
+\scriptsize Checked & \scriptsize Consensus & \scriptsize $\pi^3$ & \scriptsize Plane search & \scriptsize Gaussian fit & \scriptsize Anchored \\
+\includegraphics[width=\linewidth]{figures/stages/truck_checked.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_consensus.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_pi3.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_fit.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_anchor.png} \\
+\includegraphics[width=\linewidth]{figures/stages/truck_checked_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_consensus_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_pi3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_fit_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/truck_anchor_zoom.png} \\
+\end{tabular}
+\caption{Truck (development, reference cameras), photo 210: each stage's depth, colour = distance,, whole frame and a 3$\times$ zoom. Fused:
+the photometric choice between VGGT and DA3 per region; refined: after the plane sweep; checked: after the cross-view check
+(first pass ends here); consensus: the whole-sequence check; $\pi^3$ and consensus seed the covisible plane search; the
+Gaussian fit is the final recipe's depth, and anchored the same after the evidence anchor.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\setlength{\tabcolsep}{.6pt}\renewcommand{\arraystretch}{.5}
+\begin{tabular}{*{6}{>{\centering\arraybackslash}p{.163\textwidth}}}
+\scriptsize Photo & \scriptsize MoGe & \scriptsize VGGT & \scriptsize DA3 & \scriptsize Fused & \scriptsize Refined \\
+\includegraphics[width=\linewidth]{figures/stages/dtu_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_moge.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_vggt.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_da3.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_fused.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_refined.png} \\
+\includegraphics[width=\linewidth]{figures/stages/dtu_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_moge_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_vggt_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_da3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_fused_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_refined_zoom.png} \\
+\scriptsize Checked & \scriptsize Consensus & \scriptsize $\pi^3$ & \scriptsize Plane search & \scriptsize Gaussian fit \\
+\includegraphics[width=\linewidth]{figures/stages/dtu_checked.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_consensus.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_pi3.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_fit.png} \\
+\includegraphics[width=\linewidth]{figures/stages/dtu_checked_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_consensus_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_pi3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/dtu_fit_zoom.png} \\
+\end{tabular}
+\caption{DTU scan110 (test, estimated cameras), photo 24, as above with a 2.5$\times$ zoom. Masked objects are not
+anchored, so the Gaussian fit is the final depth.}
+\end{figure*}
+
+\section*{S2. Meetingroom}
+\begin{figure*}[p]
+\centering
+\setlength{\tabcolsep}{.6pt}\renewcommand{\arraystretch}{.5}
+\begin{tabular}{*{6}{>{\centering\arraybackslash}p{.163\textwidth}}}
+\scriptsize Photo & \scriptsize MoGe & \scriptsize VGGT & \scriptsize DA3 & \scriptsize Fused & \scriptsize Refined \\
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_moge.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_vggt.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_da3.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_fused.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_refined.png} \\
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_moge_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_vggt_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_da3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_fused_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_refined_zoom.png} \\
+\scriptsize Checked & \scriptsize Consensus & \scriptsize $\pi^3$ & \scriptsize Plane search & \scriptsize Outline pass & \scriptsize Gaussian fit \\
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_checked.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_consensus.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_pi3.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_outline.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_fit.png} \\
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_checked_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_consensus_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_pi3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_outline_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_fit_zoom.png} \\
+\scriptsize Anchored \\
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_anchor.png} \\
+\includegraphics[width=\linewidth]{figures/stages/meetingroom_anchor_zoom.png} \\
+\end{tabular}
+\caption{Meetingroom (test, estimated cameras), photo 60, every stage with a 3$\times$ zoom on a white wall. The plane search has no depth on the untextured walls and ceiling, so the anchor, which keeps fitted depth only where that evidence supports it, removes most of them, although the Gaussian fit has them. Only part of the wall loss in the scored mesh comes from the light copy's trim (paper, Section VI).}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\includegraphics[width=.8\textwidth]{figures/meetingroom_trim.png}
+\caption{Meetingroom (test, estimated cameras): photo, the scored light copy with its background trim, and without it.
+Magenta: no surface. The trim keeps only what lies within each camera's distance to the point the camera axes converge
+on; in a room captured from its middle that point is behind most cameras, so walls and a door are cut. Without the trim
+Meetingroom scores 41.4 instead of 38.9. The remaining wall holes are in both.}
+\end{figure*}
+
+\section*{S3. The DTU defects}
+\begin{figure*}[p]
+\centering
+\setlength{\tabcolsep}{.6pt}\renewcommand{\arraystretch}{.5}
+\begin{tabular}{*{6}{>{\centering\arraybackslash}p{.163\textwidth}}}
+\scriptsize Photo & \scriptsize MoGe & \scriptsize VGGT & \scriptsize DA3 & \scriptsize Fused & \scriptsize Refined \\
+\includegraphics[width=\linewidth]{figures/stages/scan65_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_moge.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_vggt.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_da3.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_fused.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_refined.png} \\
+\includegraphics[width=\linewidth]{figures/stages/scan65_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_moge_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_vggt_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_da3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_fused_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_refined_zoom.png} \\
+\scriptsize Checked & \scriptsize Consensus & \scriptsize $\pi^3$ & \scriptsize Plane search & \scriptsize Outline pass & \scriptsize Previous recipe \\
+\includegraphics[width=\linewidth]{figures/stages/scan65_checked.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_consensus.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_pi3.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_outline.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_previous.png} \\
+\includegraphics[width=\linewidth]{figures/stages/scan65_checked_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_consensus_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_pi3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_outline_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan65_previous_zoom.png} \\
+\scriptsize Gaussian fit \\
+\includegraphics[width=\linewidth]{figures/stages/scan65_fit.png} \\
+\includegraphics[width=\linewidth]{figures/stages/scan65_fit_zoom.png} \\
+\end{tabular}
+\caption{DTU scan65 (test, estimated cameras), photo 24, with a zoom on the cranium. The final fit's facets appear where the plane search has no depth, so no pull holds the fit there; the previous recipe is smoother there. They form late in training (between 3k and 10k steps); stopping on held-out photos or cross-view agreement did not remove them without harming Truck.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\setlength{\tabcolsep}{.6pt}\renewcommand{\arraystretch}{.5}
+\begin{tabular}{*{6}{>{\centering\arraybackslash}p{.163\textwidth}}}
+\scriptsize Photo & \scriptsize MoGe & \scriptsize VGGT & \scriptsize DA3 & \scriptsize Fused & \scriptsize Refined \\
+\includegraphics[width=\linewidth]{figures/stages/scan69_photo.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_moge.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_vggt.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_da3.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_fused.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_refined.png} \\
+\includegraphics[width=\linewidth]{figures/stages/scan69_photo_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_moge_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_vggt_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_da3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_fused_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_refined_zoom.png} \\
+\scriptsize Checked & \scriptsize Consensus & \scriptsize $\pi^3$ & \scriptsize Plane search & \scriptsize Outline pass & \scriptsize Previous recipe \\
+\includegraphics[width=\linewidth]{figures/stages/scan69_checked.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_consensus.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_pi3.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_search.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_outline.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_previous.png} \\
+\includegraphics[width=\linewidth]{figures/stages/scan69_checked_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_consensus_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_pi3_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_search_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_outline_zoom.png} &
+\includegraphics[width=\linewidth]{figures/stages/scan69_previous_zoom.png} \\
+\scriptsize Gaussian fit \\
+\includegraphics[width=\linewidth]{figures/stages/scan69_fit.png} \\
+\includegraphics[width=\linewidth]{figures/stages/scan69_fit_zoom.png} \\
+\end{tabular}
+\caption{DTU scan69 (test, estimated cameras), photo 26, with a zoom where the figure meets its base: the final fit separates the two (white gap), the previous recipe does not.}
+\end{figure*}
+
+\section*{S4. Evidence anchor on every development scene}
+\begin{figure*}[p]
+\centering
+\includegraphics[width=\textwidth]{figures/supp/anc2_truck.jpg}
+\caption{Truck (development, estimated cameras): photo; no anchor; the anchor (final recipe); the rejected variant
+that also accepts the consensus depth as evidence. Three photos, each with a zoom. Magenta: no surface.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\includegraphics[width=\textwidth]{figures/supp/anc2_ignatius.jpg}
+\caption{Ignatius (development, estimated cameras): photo; no anchor; the anchor (final recipe); the rejected variant
+that also accepts the consensus depth as evidence. Three photos, each with a zoom. Magenta: no surface.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\includegraphics[width=\textwidth]{figures/supp/anc2_caterpillar.jpg}
+\caption{Caterpillar (development, estimated cameras): photo; no anchor; the anchor (final recipe); the rejected variant
+that also accepts the consensus depth as evidence. Three photos, each with a zoom. Magenta: no surface.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\includegraphics[width=\textwidth]{figures/supp/anc2_barn.jpg}
+\caption{Barn (development, estimated cameras): photo; no anchor; the anchor (final recipe); the rejected variant
+that also accepts the consensus depth as evidence. Three photos, each with a zoom. Magenta: no surface.}
+\end{figure*}
+
+\section*{S5. Final recipe on every development scene}
+\begin{figure*}[p]
+\centering
+\includegraphics[width=\textwidth]{figures/supp/final_truck.jpg}
+\caption{Truck (development, estimated cameras): photo; an earlier recipe with planar Gaussians and covisible view
+selection; the recipe before fused SSIM and the anchor; the final recipe (with the anchor). Three photos, each with a zoom.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\includegraphics[width=\textwidth]{figures/supp/final_ignatius.jpg}
+\caption{Ignatius (development, estimated cameras): photo; an earlier recipe with planar Gaussians and covisible view
+selection; the recipe before fused SSIM and the anchor; the final recipe (with the anchor). Three photos, each with a zoom.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\includegraphics[width=\textwidth]{figures/supp/final_caterpillar.jpg}
+\caption{Caterpillar (development, estimated cameras): photo; an earlier recipe with planar Gaussians and covisible view
+selection; the recipe before fused SSIM and the anchor; the final recipe (with the anchor). Three photos, each with a zoom.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\includegraphics[width=\textwidth]{figures/supp/final_barn.jpg}
+\caption{Barn (development, estimated cameras): photo; an earlier recipe with planar Gaussians and covisible view
+selection; the recipe before fused SSIM and the anchor; the final recipe (with the anchor). Three photos, each with a zoom.}
+\end{figure*}
+
+\section*{S6. DTU test scans}
+Every test scan under both camera protocols: the previous recipe and the final recipe (paper, Table~I).
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan40.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan40.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan40 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan55.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan55.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan55 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan65.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan65.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan65 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan69.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan69.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan69 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan83.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan83.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan83 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan97.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan97.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan97 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan105.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan105.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan105 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan106.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan106.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan106 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan110.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan110.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan110 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan114.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan114.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan114 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan118.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan118.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan118 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\begin{figure*}[p]
+\centering
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_dev_scan122.jpg}\\{\footnotesize Estimated cameras}\end{minipage}\hfill
+\begin{minipage}{.48\textwidth}\centering\includegraphics[width=\linewidth]{figures/supp/dtu_given_scan122.jpg}\\{\footnotesize Calibrated cameras}\end{minipage}
+\caption{DTU scan122 (test). In each half: photo, previous recipe, final recipe, for three photos with a zoom below each.}
+\end{figure*}
+
+\section*{S7. A hand-held phone capture}
+\begin{figure*}[h]
+\centering
+\includegraphics[width=\textwidth]{figures/supp/rc_body_compare_colour.png}
+\caption{The user's 60-second phone video of an RC car body (349 frames; cameras, including a focal length per frame,
+estimated from the images; object masks supplied by the user), coloured meshes from three directions. Left: the first
+pass alone (network depth, photometric fusion and checks). Middle: the final Gaussian recipe. Right: the final recipe
+with the evidence anchor, which changes little on a masked object. No reference scan exists, so the capture is shown,
+not scored.}
+\end{figure*}
+
+\section*{S8. Meshing at scale}
+Tanks and Temples meshes at the voxel our rule selects reach 110 million faces on Truck and 250 million on Meetingroom
+(331 million on Courthouse). Every mesh stage runs in memory linear in the face count, and where it uses the GPU it
+reproduces the CPU result bit for bit: connected components through shared vertices with 32-bit indices, hole filling on
+the border strip only, face orientation and bilateral filtering in face chunks, the object vote as a Triton kernel that
+matches OpenCV's interpolation exactly, and the Taubin filter with a compact neighbour list. On Truck the cleanup's peak
+memory fell from 34 to 15.5\,GB with byte-identical output.
+
+\end{document}

@@ -329,7 +329,7 @@ def main() -> None:
     if a.mirror_fill:
         # Photographed colour, reflected, beats anything synthetic: these objects are largely symmetric,
         # and a third to two thirds of the surface no view saw has a mirror counterpart that was seen
-        # (recon/evaluation/diagnostics/headroom.py). So unpainted texels take their partner's colour
+        # (the headroom diagnostic, archived 2026-11-30). So unpainted texels take their partner's colour
         # before the renders are consulted at all.
         blank = albedo[..., :3].mean(-1) < a.blank_level
         with spinner('Mirroring photographed colour into unpainted texels'):

@@ -112,6 +112,14 @@ SCAN_MASK_COMMAND ?=
 SCAN_COMPLETE_MASKS ?=
 SCAN_REFINE_MASKS ?=
 SCAN_SCENE ?=
+# SCAN_START / SCAN_END: seconds of a video to use (e.g. SCAN_END=58 drops a walk-away at the end).
+SCAN_START ?=
+SCAN_END ?=
+# construct runs the final recipe (make recipe: Gaussian pass and SAM 3 outlines, about 40 min more on a 60 s video);
+# SCAN_BASE_ONLY=1 stops at the first pass (make reconstruct).
+SCAN_BASE_ONLY ?=
+# BiRefNet runs in its own venv (transformers there matches huggingface_hub; 2026-11-24), else the main Python.
+BIREFNET_PYTHON ?= $(firstword $(wildcard $(HOME)/.venvs/me566-birefnet/bin/python) $(PYTHON))
 SCAN_NAME := $(notdir $(patsubst %/,%,$(SCAN)))
 SCAN_OUTPUT ?= runs/scans/$(if $(wildcard $(SCAN)/.),$(SCAN_NAME),$(basename $(SCAN_NAME)))
 CHECKPOINT_ARG := $(if $(MOGE_CHECKPOINT),--checkpoint $(MOGE_CHECKPOINT),)
@@ -176,6 +184,9 @@ REFINE_PASSES ?= 1
 # Cross-view depth check: relative depth difference that counts as agreement. 1% beat 3% on the
 # development scenes (F@1mm +0.8/-0.2/+1.1/+0.1, shape p90 lower on all four); 0.5% and 0.25% were mixed.
 CONSISTENCY_TOLERANCE ?= .01
+# votes: each pixel judged from 24 reference views (recon.depth.consistency). consensus: every view votes and the votes are pooled in
+# 3D for one decision per surface patch (recon.depth.consensus, experimental, 2026-11-08).
+CONSISTENCY_CHECK ?= votes
 REFINED_FUSED_DEPTH := $(DEPTH_ROOT)/fused_refined
 # Scene adaptation (ADAPT=1; needs FUSION and REFINE): DA3's depth head is fine-tuned on the scene, labelled
 # by the refined fused depth where the photometric fusion is confident (recon.depth.multiview.da3_adapt);
@@ -201,6 +212,11 @@ OBJECT_DEPTH_INPUT := $(if $(GEOMETRIC),$(GEOMETRIC_DEPTH),$(PRE_GEOMETRIC_DEPTH
 GAUSSIAN_PYTHON ?= $(HOME)/.venvs/me566-pgsr/bin/python
 GAUSSIAN_DEPTH := $(DEPTH_ROOT)/gaussian
 GAUSSIAN_ARGS ?=
+# A soft pull (weight 3, every pixel) towards the checked fused depth the pass starts from, so the fit moves the
+# surface only where the photos ask for it (2026-11-08: DTU test, 0.3 mm meshes, Chamfer mean 0.734 -> 0.708 mm with
+# estimated cameras and 0.477 -> 0.449 with calibrated ones on 10 scans, smoother on every scan; scan83 loses a
+# shadowed gap between the legs). GAUSSIAN_PRIOR= turns it off.
+GAUSSIAN_PRIOR ?= --prior fused $(abspath $(CONSISTENT_DEPTH)) --prior-weight 3 --no-prior-static
 GAUSSIAN_PLY := $(GAUSSIAN_DEPTH)/gaussians.ply
 # Watertight closure and splat-filled texture, the asset-facing finish (make asset). The closure is the
 # finished mesh's generalised winding number bounded by the mask hull, and it refuses rather than guess on
@@ -221,10 +237,15 @@ AGREEMENT_DEPTH := $(if $(ADAPTING),$(ADAPTED_DA3_DEPTH),$(DA3_DEPTH))
 CONSISTENT_DEPTH := $(DEPTH_ROOT)/consistent
 SCENE_MESH := $(WORK)/scene.ply
 OBJECT_MESH := $(WORK)/object.ply
-# The object surface comes from a confidence-weighted object TSDF (recon.surface.weighted_tsdf):
-# pixels count by VGGT-DA3 agreement and viewing angle; surface still needs 3 observing frames.
-# OBJECT_TSDF=scene extracts the object from the scene TSDF instead (the earlier default).
-OBJECT_TSDF ?= weighted
+# The object surface comes from a fine TSDF over the object's box (OBJECT_TSDF=fine, default since 2026-11-08):
+# recon.surface.tsdf at 0.003 map units (about 0.3 mm on DTU) inside the object landmarks' box, then strong
+# denoising. The coarse grid blurred detail the depth has (DTU dev Chamfer 0.647 -> 0.558, 1.225 -> 0.943, 1.579 ->
+# 1.317 mm; thin parts and creases right by eye; the user's eye preferred it). OBJECT_TSDF=weighted is the earlier
+# confidence-weighted object TSDF (recon.surface.weighted_tsdf, VGGT-DA3 agreement x viewing angle, about 2 mm on
+# DTU); OBJECT_TSDF=scene extracts the object from the scene TSDF.
+OBJECT_TSDF ?= fine
+FINE_OBJECT_MESH := $(WORK)/object_fine.ply
+FINE_TSDF_ARGS ?= --voxel .003 --tiles 0
 # Extra recon.surface.tsdf options for the scene mesh, e.g. TSDF_ARGS='--voxel .04'. The default voxel suits an
 # object capture; a whole outdoor scene (Tanks and Temples) needs a coarser one to fit the GPU, as the sparse block
 # grid's memory grows as 1/voxel^2. Pick the finest that fits, which the stage reports when it does not.
@@ -237,13 +258,16 @@ OBJECT_TSDF_ARGS ?=
 # while every pixel of depth inside it is still fused, so the masks bound the grid and delete nothing.
 WEIGHTED_LANDMARKS ?= $(LANDMARKS)
 WEIGHTED_OBJECT_MESH := $(WORK)/object_tsdf.ply
-OBJECT_SOURCE_MESH := $(if $(filter weighted,$(OBJECT_TSDF)),$(WEIGHTED_OBJECT_MESH),$(SCENE_MESH))
+OBJECT_SOURCE_MESH := $(if $(filter weighted,$(OBJECT_TSDF)),$(WEIGHTED_OBJECT_MESH),$(if $(filter fine,$(OBJECT_TSDF)),$(FINE_OBJECT_MESH),$(SCENE_MESH)))
 FINAL_MESH := $(MESHES)/object.ply
 # Feature-preserving denoising (recon.surface.denoise) after cleanup: flat panels lose the millimetre bumps of
 # view-to-view disagreement while creases and studs stay. Chosen by eye (official and shape within +-0.15 and
-# +-0.01 on dev, docs/PIPELINE.md); DENOISE= keeps the cleaned mesh as it is.
+# +-0.01 on dev, docs/PIPELINE.md); DENOISE= keeps the cleaned mesh as it is. Chunked on the GPU since 2026-11-25, so
+# memory stays linear in the mesh (the first version's face-pair table did not fit Tanks and Temples Truck, 110M faces).
 DENOISE ?= 1
-DENOISE_ARGS ?=
+# The fine mesh is denoised strongly (spatial 3, 15 normal / 30 vertex iterations): ties plain on Chamfer within
+# 0.002 mm and is the look the user chose; the coarse meshes keep the defaults.
+DENOISE_ARGS ?= $(if $(filter fine,$(OBJECT_TSDF)),--spatial 3 --normal-iterations 15 --vertex-iterations 30,)
 CLEAN_MESH := $(WORK)/object_clean.ply
 # Textured copy of the object mesh (photos projected onto a UV atlas) for viewing; TEXTURE= skips it.
 TEXTURE ?= 1
@@ -255,6 +279,14 @@ VGGT_CHECKPOINT_ARG := $(if $(VGGT_CHECKPOINT_DIR),--checkpoint-dir $(VGGT_CHECK
 # About 30-100 MB each; SCENE_MESHES= (empty) skips them.
 SCENE_MESHES ?= 1
 FINAL_SCENE := $(MESHES)/scene.ply
+# Lighter copy of the scene mesh for viewing and use (recon.surface.simplify, 2026-11-16): background the cameras are not
+# aimed at trimmed, faces merged within the local pixel footprint. Scores use scene.ply. LIGHT_SCENE= skips it.
+LIGHT_SCENE ?= 1
+FINAL_SCENE_LIGHT := $(MESHES)/scene_light.ply
+# TSDF_SIMPLIFY=1 merges faces while the TSDF is extracted, tile by tile on CPU workers (recon.surface.tsdf --simplify,
+# 2026-11-16): the full-resolution scene mesh is never built, cleanup sizes pieces in full-resolution faces, and the
+# light copy is only trimmed. Off: on the TnT dev scenes it lost up to 0.5 F, kept more faces and saved <= 8% time.
+TSDF_SIMPLIFY ?=
 scene_mesh = $(if $(SCENE_MESHES),$(1),)
 # Coloured point clouds of the default pipeline; POINT_CLOUDS= (empty) skips them.
 POINT_CLOUDS ?= 1
@@ -263,6 +295,13 @@ SCENE_POINTS := $(POINTS)/scene.ply
 OBJECT_POINTS := $(POINTS)/object.ply
 TRAJECTORY := $(POSE)/export/trajectory.csv
 LANDMARKS := $(POSE)/export_object/landmarks.ply
+# LANDMARK_MASKS: masks that select the object landmarks (default SEQ/masks). make construct sets it to the capture's
+# object masks: its SEQ/masks are all-white for full-scene depth, which made every landmark an object one and the fine
+# object TSDF's box the whole room (2026-11-24, a phone capture: 10^13 voxels).
+LANDMARK_MASKS ?=
+# HOLE_METHOD: how scene cleanup caps small holes: vtk (Open3D/VTK fill_holes) or caps (our array capper, faster;
+# 2026-11-24, under test).
+HOLE_METHOD ?= vtk
 BENCH_ROOT ?= runs/real/mobilebrick_sweep$(if $(filter omega,$(DEPTH_MODEL)),_omega_replacement,$(if $(OMEGA),_omega_fusion,))
 RANK_ROOT ?= runs/real/$(if $(IS_DTU),dtu,mobilebrick)_stage_ranking
 BENCH_SCENES ?= $(sort $(notdir $(patsubst %/image,%,$(wildcard $(DATA)/*/image))))
@@ -273,7 +312,7 @@ MODEL := $(POSE)/sparse_txt
   $(VGGT_DEPTH)/vggt_inference.json $(OMEGA_DEPTH)/candidate.json $(HYBRID_DEPTH)/hybrid_depth.json \
   $(DA3_DEPTH)/candidate.json $(OMEGA_DEPTH)/candidate.json $(PATCHMATCH_DEPTH)/candidate.json $(GEOMETRIC_DEPTH)/hybrid_depth.json $(FUSED_DEPTH)/hybrid_depth.json $(REFINED_FUSED_DEPTH)/hybrid_depth.json \
   $(DA3_HEAD) $(ADAPTED_DA3_DEPTH)/candidate.json $(ADAPTED_HYBRID_DEPTH)/hybrid_depth.json $(ADAPTED_REFINED_DEPTH)/hybrid_depth.json \
-  $(CONSISTENT_DEPTH)/consistency.json $(SCENE_MESH) $(OBJECT_MESH) $(WEIGHTED_OBJECT_MESH)
+  $(CONSISTENT_DEPTH)/consistency.json $(SCENE_MESH) $(OBJECT_MESH) $(WEIGHTED_OBJECT_MESH) $(FINE_OBJECT_MESH)
 
 # Runs only as part of the last goal on the command line, so a later goal in the
 # same command (e.g. `make reconstruct evaluate`) still finds shared depth.
@@ -283,7 +322,7 @@ PRUNE_COMMAND = test -n "$(SCENE)" && test -d "$(RUN)/poses" && rm -rf "$(DEPTH_
 	&& rm -f "$(POSE)"/*.log "$(MESHES)"/*.json "$(POINTS)"/*.json && echo 'Pruned intermediates in $(RUN)'
 PRUNE = $(if $(KEEP_INTERMEDIATE),,$(if $(filter $@,$(lastword $(MAKECMDGOALS))),@$(PRUNE_COMMAND)))
 
-.PHONY: watertight asset segment report view_ply stage-ranking prepare-dtu evaluate-dtu setup-vggt benchmark help setup setup-masks download prepare reconstruct rebuild-object construct poses depth scene object evaluate test status refine-masks setup-omega setup-patchmatch
+.PHONY: recipe watertight asset segment report view_ply stage-ranking prepare-dtu evaluate-dtu setup-vggt benchmark help setup setup-masks download prepare reconstruct rebuild-object construct poses depth scene object evaluate test status refine-masks setup-omega setup-patchmatch
 
 help:
 	@echo 'Inputs are RGB frames plus object masks; cameras are estimated from the images.'
@@ -308,7 +347,7 @@ help:
 	@echo '                           object unless you bring SCAN_MASKS=dir or SCAN_MASK_COMMAND=...'
 	@echo '                           (SCAN_SCENE=1: whole scene, no masks)'
 	@echo 'make report                Write docs/REPORT.md from the finished runs'
-	@echo 'make view_ply PATH=f.ply    Open a mesh or point cloud in a coloured, interactive viewer'
+	@echo 'make view_ply PLY=f.ply     Open a mesh or point cloud: CloudCompare for .ply (full size), Open3D otherwise or OPEN3D=1'
 	@echo 'make test                  Run first-party tests'
 	@echo 'Options: SCENE=london_bus  DATA=runs/real/dtu_dataset SEQ_ROOT=runs/real/dtu_benchmark (DTU)'
 	@echo '         RUN=dir  BENCH_ROOT=dir  KEEP_INTERMEDIATE=1  PER_FRAME_FOCAL= (one shared focal)'
@@ -377,7 +416,7 @@ $(TRAJECTORY): $(POSE)/summary.json
 
 $(LANDMARKS): $(POSE)/summary.json
 	@$(call stage,Exporting poses)
-	$(Q)$(PYTHON) -m recon.cameras.export $(MODEL) $(POSE)/export_object --sequence $(SEQ)
+	$(Q)$(PYTHON) -m recon.cameras.export $(MODEL) $(POSE)/export_object --sequence $(SEQ) $(if $(LANDMARK_MASKS),--masks $(LANDMARK_MASKS),)
 
 depth: $(CONSISTENT_DEPTH)/consistency.json
 
@@ -385,7 +424,7 @@ scene: $(SCENE_MESH)
 object: $(FINAL_MESH)
 $(FINAL_SCENE): $(MESHES)/%.ply: $(WORK)/%.ply
 	@$(call stage,Scene mesh cleanup)
-	$(Q)$(PYTHON) -m recon.surface.clean $< $@ --smooth-iterations 0 --min-fraction .05 --hole-size .08
+	$(Q)$(PYTHON) -m recon.surface.clean $< $@ --smooth-iterations 0 --min-component-triangles 100 --min-support .05 --support-fraction .05 --depth-dir $(CONSISTENT_DEPTH) --model $(MODEL) --trajectory $(TRAJECTORY) --hole-size .08 --hole-method $(HOLE_METHOD)
 
 # VGGT multiview depth inside the mask, anchored to the same COLMAP map.
 
@@ -470,15 +509,19 @@ $(ADAPTED_REFINED_DEPTH)/hybrid_depth.json: $(ADAPTED_HYBRID_DEPTH)/hybrid_depth
 
 $(CONSISTENT_DEPTH)/consistency.json: $(OBJECT_DEPTH_INPUT)/hybrid_depth.json $(TRAJECTORY)
 	@$(call stage,Cross-view depth check)
-	$(Q)$(GPU) $(PYTHON) -m recon.depth.consistency --model $(MODEL) --trajectory $(TRAJECTORY) --depth-dir $(OBJECT_DEPTH_INPUT) --output-dir $(CONSISTENT_DEPTH) --tolerance $(CONSISTENCY_TOLERANCE)
+	$(Q)$(GPU) $(PYTHON) -m recon.depth.$(if $(filter consensus,$(CONSISTENCY_CHECK)),consensus,consistency) --model $(MODEL) --trajectory $(TRAJECTORY) --depth-dir $(OBJECT_DEPTH_INPUT) --output-dir $(CONSISTENT_DEPTH) $(if $(filter consensus,$(CONSISTENCY_CHECK)),,--tolerance $(CONSISTENCY_TOLERANCE))
 
 $(SCENE_MESH): $(CONSISTENT_DEPTH)/consistency.json $(TRAJECTORY) recon/surface/tsdf.py
 	@$(call stage,TSDF fusion)
-	$(Q)$(GPU) $(PYTHON) -m recon.surface.tsdf $(SEQ) --model $(MODEL) --trajectory $(TRAJECTORY) --depth-dir $(CONSISTENT_DEPTH) --output $@ $(TSDF_ARGS)
+	$(Q)$(GPU) $(PYTHON) -m recon.surface.tsdf $(SEQ) --model $(MODEL) --trajectory $(TRAJECTORY) --depth-dir $(CONSISTENT_DEPTH) --output $@ $(TSDF_ARGS) $(if $(TSDF_SIMPLIFY),--simplify,)
 
 $(WEIGHTED_OBJECT_MESH): $(CONSISTENT_DEPTH)/consistency.json $(WEIGHTED_LANDMARKS) recon/surface/weighted_tsdf.py
 	@$(call stage,Weighted object TSDF)
 	$(Q)$(GPU) $(PYTHON) -m recon.surface.weighted_tsdf $(SEQ) --model $(MODEL) --depth-dir $(CONSISTENT_DEPTH) --landmarks $(WEIGHTED_LANDMARKS) --output $@ --angle-weight $(if $(FUSION),--agreement $(PRIMARY_DEPTH) $(AGREEMENT_DEPTH),) $(OBJECT_TSDF_ARGS)
+
+$(FINE_OBJECT_MESH): $(CONSISTENT_DEPTH)/consistency.json $(TRAJECTORY) $(LANDMARKS) recon/surface/tsdf.py
+	@$(call stage,Fine object TSDF)
+	$(Q)$(GPU) $(PYTHON) -m recon.surface.tsdf $(SEQ) --model $(MODEL) --trajectory $(TRAJECTORY) --depth-dir $(CONSISTENT_DEPTH) --output $@ --bounds-cloud $(LANDMARKS) $(FINE_TSDF_ARGS)
 
 $(OBJECT_MESH): $(OBJECT_SOURCE_MESH) $(LANDMARKS)
 	@$(call stage,Object extraction)
@@ -505,30 +548,133 @@ $(TEXTURED_MESH): $(FINAL_MESH) recon/surface/texture.py
 	@$(call stage,Texture)
 	$(Q)$(PYTHON) -m recon.surface.texture $(FINAL_MESH) --model $(MODEL) --trajectory $(TRAJECTORY) --images $(TEXTURE_IMAGES) --sequence $(SEQ) --output $@
 
-reconstruct: $(FINAL_MESH) $(if $(TEXTURE),$(TEXTURED_MESH),) $(call scene_mesh,$(FINAL_SCENE)) $(if $(POINT_CLOUDS),$(SCENE_POINTS) $(OBJECT_POINTS),)
+$(FINAL_SCENE_LIGHT): $(FINAL_SCENE) recon/surface/simplify.py
+	@$(call stage,Light scene mesh)
+	$(Q)$(PYTHON) -m recon.surface.simplify $(FINAL_SCENE) --model $(MODEL) --trajectory $(TRAJECTORY) --output $@ $(if $(TSDF_SIMPLIFY),--trim-only,)
+
+reconstruct: $(FINAL_MESH) $(if $(TEXTURE),$(TEXTURED_MESH),) $(call scene_mesh,$(FINAL_SCENE)) $(if $(LIGHT_SCENE),$(call scene_mesh,$(FINAL_SCENE_LIGHT)),) $(if $(POINT_CLOUDS),$(SCENE_POINTS) $(OBJECT_POINTS),)
 	@echo 'Object mesh:  $(abspath $(FINAL_MESH))'
 	$(if $(TEXTURE),@echo 'Textured:     $(abspath $(TEXTURED_MESH))',)
 	$(if $(SCENE_MESHES),@echo 'Scene mesh:   $(abspath $(FINAL_SCENE))',)
+	$(if $(and $(SCENE_MESHES),$(LIGHT_SCENE)),@echo 'Light scene:  $(abspath $(FINAL_SCENE_LIGHT))',)
 	$(if $(POINT_CLOUDS),@echo 'Point clouds: $(abspath $(POINTS))/object.ply and scene.ply',)
 	$(PRUNE)
 
 # After changing MASKS: rebuild the mask-dependent depth and meshes (needs KEEP_INTERMEDIATE=1 runs).
 rebuild-object:
 	rm -rf $(HYBRID_DEPTH) $(FUSED_DEPTH) $(REFINED_FUSED_DEPTH) $(CONSISTENT_DEPTH) $(DA3_HEAD) $(ADAPTED_DA3_DEPTH) $(ADAPTED_HYBRID_DEPTH) $(ADAPTED_REFINED_DEPTH) $(GEOMETRIC_DEPTH) $(GAUSSIAN_DEPTH)
-	rm -f $(SCENE_MESH) $(OBJECT_MESH) $(CLEAN_MESH) $(FINAL_MESH) $(FINAL_SCENE) $(SCENE_POINTS) $(OBJECT_POINTS) $(METRICS)/object.json
+	rm -f $(SCENE_MESH) $(OBJECT_MESH) $(CLEAN_MESH) $(FINAL_MESH) $(FINAL_SCENE) $(FINAL_SCENE_LIGHT) $(SCENE_POINTS) $(OBJECT_POINTS) $(METRICS)/object.json
 	$(MAKE) reconstruct SCENE=$(SCENE) RUN=$(RUN) MASKS=$(MASKS)
 
 $(GAUSSIAN_DEPTH)/hybrid_depth.json: $(OBJECT_POINTS) $(CONSISTENT_DEPTH)/consistency.json recon/depth/gaussian_refine.py
 	@$(call stage,Planar-Gaussian refinement)
 	$(Q)$(GPU) $(GAUSSIAN_PYTHON) -m recon.depth.gaussian_refine $(SEQ) --model $(MODEL) \
 	  --init-points $(OBJECT_POINTS) $(SCENE_POINTS) --init-depth $(CONSISTENT_DEPTH) --init-opacity 0.3 \
-	  --output-dir $(GAUSSIAN_DEPTH) --export-gaussians $(GAUSSIAN_PLY) $(GAUSSIAN_ARGS)
+	  --output-dir $(GAUSSIAN_DEPTH) --export-gaussians $(GAUSSIAN_PLY) $(GAUSSIAN_PRIOR) $(GAUSSIAN_ARGS)
 
 # Second pass: optimise, then rebuild every depth-derived output from the optimised depth.
 refine-gaussian: $(GAUSSIAN_DEPTH)/hybrid_depth.json
 	rm -rf $(CONSISTENT_DEPTH)
-	rm -f $(SCENE_MESH) $(OBJECT_MESH) $(CLEAN_MESH) $(FINAL_MESH) $(FINAL_SCENE) $(SCENE_POINTS) $(OBJECT_POINTS) $(METRICS)/object.json
+	rm -f $(SCENE_MESH) $(OBJECT_MESH) $(CLEAN_MESH) $(FINAL_MESH) $(FINAL_SCENE) $(FINAL_SCENE_LIGHT) $(SCENE_POINTS) $(OBJECT_POINTS) $(METRICS)/object.json
 	$(MAKE) reconstruct SCENE=$(SCENE) RUN=$(RUN) MASKS=$(MASKS) OBJECT_DEPTH_INPUT=$(abspath $(GAUSSIAN_DEPTH))
+
+# The final recipe (make recipe; construct's default since 2026-11-24): the development recipe of docs/PIPELINE.md
+# ("Final recipe") as stages, after the first pass's depth and point clouds and without its meshes:
+#   consensus check of the fused depth -> pi3 seed -> plane search -> expected-export Gaussian pass (only to give the
+#   outlines a depth map) -> SAM 3 outlines (detect, link, verify) -> covisible plane search -> default Gaussian pass
+#   -> the meshes rebuilt from its depth (as refine-gaussian). Depth is kept until the meshes are built, then pruned
+#   like any run unless KEEP_INTERMEDIATE=1. Needs the gsplat venv (GAUSSIAN_PYTHON) and SAM 3's (SAM3_PYTHON).
+SAM3_PYTHON ?= $(HOME)/.venvs/me566-sam3/bin/python
+# The photos the fusion reads ($(RUN)/lens/image with LENS, else the dataset's): $(SEQ)/image exists only with LENS (DTU's
+# make recipe found no images, 2026-11-26).
+RECIPE_IMAGES ?= $(FUSION_IMAGES)
+RECIPE_FRAMES ?= $(SEQ)/frames
+# The plane search the outline pass starts from: j_seed_cv (default since 2026-11-25: the covisible search the final
+# pass uses anyway, so the angle-picked j_seed, 142 s on Truck, is never computed; outlines within retraining noise on
+# every dev run and scan37 Chamfer unchanged, docs/LOG.md) or j_seed (as developed).
+RECIPE_OUTLINE_SEED ?= j_seed_cv
+# Extra Gaussian-pass options for both recipe passes. --fused-ssim (the same SSIM in the fused-ssim kernel, about 4%
+# less training) since 2026-11-25: within noise on every dev run, both protocols (docs/LOG.md); --selective-adam cost
+# Caterpillar 4-5 F on both protocols and is not used.
+RECIPE_PASS_ARGS ?= --fused-ssim
+RECIPE_FINAL_ARGS ?= --export expected --prior-weight 1 --point-trust 500 --trust-fade 0 --iterations 10000 --neighbour-select covisible
+RECIPE_DEPTH := $(abspath $(DEPTH_ROOT))
+RECIPE_PROPAGATE = $(GPU) $(GAUSSIAN_PYTHON) -m recon.depth.multiview.propagate $(SEQ) --model $(MODEL) --images $(RECIPE_IMAGES) \
+  --step 3 --tolerance .005 --carry-iterations 0 --seeds $(RECIPE_DEPTH)/pi3 $(RECIPE_DEPTH)/consensus
+RECIPE_PASS = $(GPU) $(GAUSSIAN_PYTHON) -m recon.depth.gaussian_refine $(SEQ) --model $(MODEL) \
+  --init-points $(OBJECT_POINTS) $(SCENE_POINTS) --init-opacity 0.3 $(RECIPE_PASS_ARGS)
+
+$(DEPTH_ROOT)/consensus/consistency.json: $(REFINED_FUSED_DEPTH)/hybrid_depth.json $(TRAJECTORY)
+	@$(call stage,Consensus depth check)
+	$(Q)$(GPU) $(PYTHON) -m recon.depth.consensus --model $(MODEL) --trajectory $(TRAJECTORY) --depth-dir $(REFINED_FUSED_DEPTH) --output-dir $(@D)
+
+$(DEPTH_ROOT)/pi3/candidate.json: $(TRAJECTORY)
+	@$(call stage,Pi3 depth seed)
+	$(Q)$(GPU) $(PYTHON) -m recon.depth.multiview.pi3 $(RECIPE_IMAGES) --trajectory $(TRAJECTORY) --frames $(RECIPE_FRAMES) --output-dir $(@D)
+
+$(DEPTH_ROOT)/j_seed/candidate.json: $(DEPTH_ROOT)/pi3/candidate.json $(DEPTH_ROOT)/consensus/consistency.json
+	@$(call stage,Plane search)
+	$(Q)$(RECIPE_PROPAGATE) --output-dir $(@D)
+
+$(DEPTH_ROOT)/j_seed_cv/candidate.json: $(DEPTH_ROOT)/pi3/candidate.json $(DEPTH_ROOT)/consensus/consistency.json
+	@$(call stage,Covisible plane search)
+	$(Q)$(RECIPE_PROPAGATE) --neighbour-select covisible --output-dir $(@D)
+
+# Both recipe passes start from the first pass's point clouds; once the final depth is the one being meshed (the stamp's remesh), those
+# clouds are rebuilt from it, so requiring them here would loop (check <- final <- points <- check; make dropped a link and
+# built the points from no depth, 2026-11-25).
+RECIPE_FINAL_POINTS = $(if $(filter $(RECIPE_DEPTH)/final $(RECIPE_DEPTH)/final_anc,$(abspath $(OBJECT_DEPTH_INPUT))),,$(OBJECT_POINTS))
+$(DEPTH_ROOT)/j_full/hybrid_depth.json: $(DEPTH_ROOT)/$(RECIPE_OUTLINE_SEED)/candidate.json | $(RECIPE_FINAL_POINTS)
+	@$(call stage,Gaussian pass for the outlines)
+	$(Q)$(RECIPE_PASS) --init-depth $(RECIPE_DEPTH)/$(RECIPE_OUTLINE_SEED) --export expected --output-dir $(@D)
+
+$(DEPTH_ROOT)/sdet/detect.json:
+	@$(call stage,SAM 3 detections)
+	$(Q)$(GPU) $(SAM3_PYTHON) -m recon.depth.specular_detect $(RECIPE_IMAGES) --frames $(RECIPE_FRAMES) --output-dir $(@D)
+
+$(DEPTH_ROOT)/sobj/objects.json: $(DEPTH_ROOT)/sdet/detect.json $(DEPTH_ROOT)/j_full/hybrid_depth.json
+	@$(call stage,Object outlines)
+	$(Q)rm -rf $(@D) && $(PYTHON) -m recon.depth.specular_objects --detect-dir $(DEPTH_ROOT)/sdet --model $(MODEL) --trajectory $(TRAJECTORY) \
+	  --depth-dir $(DEPTH_ROOT)/j_full --output-dir $(@D).tmp && mv $(@D).tmp $(@D)
+	$(Q)$(GPU) $(SAM3_PYTHON) -m recon.depth.specular_detect $(RECIPE_IMAGES) --frames $(RECIPE_FRAMES) --verify $(@D)
+
+# Extra depth candidates for the final pass (2026-11-30): RECIPE_PRIORS='name=DIR name2=DIR2', each DIR of
+# <frame>_grounded.npy as `python3 -m recon.depth.import_depth` writes for any depth model (README, "Adding a depth
+# model"). Every candidate meets the same gated pull as the two defaults; empty by default. A changed candidate.json
+# retrains the pass.
+RECIPE_PRIORS ?=
+RECIPE_PRIOR_ARGS = $(foreach p,$(RECIPE_PRIORS),--prior $(word 1,$(subst =, ,$(p))) $(abspath $(word 2,$(subst =, ,$(p)))))
+RECIPE_PRIOR_DEPS = $(foreach p,$(RECIPE_PRIORS),$(abspath $(word 2,$(subst =, ,$(p))))/candidate.json)
+$(DEPTH_ROOT)/final/hybrid_depth.json: $(DEPTH_ROOT)/j_seed_cv/candidate.json $(DEPTH_ROOT)/sobj/objects.json $(RECIPE_PRIOR_DEPS) | $(RECIPE_FINAL_POINTS)
+	@$(call stage,Gaussian pass (final recipe))
+	$(Q)$(RECIPE_PASS) --init-depth $(RECIPE_DEPTH)/j_seed_cv $(RECIPE_FINAL_ARGS) --prior search $(RECIPE_DEPTH)/j_seed_cv \
+	  --prior fused $(RECIPE_DEPTH)/consensus$(if $(RECIPE_PRIORS), $(RECIPE_PRIOR_ARGS)) --prior-segments $(RECIPE_DEPTH)/sobj --output-dir $(@D)
+
+# Evidence anchor (recon.depth.anchor): the final depth kept only where the checked evidence the fit started from (j_seed_cv)
+# supports it, so sky and textureless background no longer leave the pass's run-to-run sheets (Barn's six draws: spread
+# 12.7 -> 1.3 F). On for whole-scene captures (OBJECT_TSDF=scene, as make construct --scene sets), off for masked objects,
+# where it cost DTU scan37 3% (user, 2026-11-25: option a; docs/LOG.md 2026-11-24). RECIPE_ANCHOR=1 / RECIPE_ANCHOR= overrides.
+RECIPE_ANCHOR ?= $(if $(filter scene,$(OBJECT_TSDF)),1,)
+RECIPE_MESH_DEPTH = $(RECIPE_DEPTH)/$(if $(RECIPE_ANCHOR),final_anc,final)
+$(DEPTH_ROOT)/final_anc/hybrid_depth.json: $(DEPTH_ROOT)/final/hybrid_depth.json $(DEPTH_ROOT)/j_seed_cv/candidate.json
+	@$(call stage,Evidence anchor)
+	$(Q)$(GPU) $(PYTHON) -m recon.depth.anchor --model $(MODEL) --trajectory $(TRAJECTORY) --depth-dir $(RECIPE_DEPTH)/final \
+	  --evidence-dir $(RECIPE_DEPTH)/j_seed_cv --output-dir $(@D)
+
+# A stamp, not a phony goal: once the meshes are built and the depth pruned, a resumed construct finds the recipe done
+# (its depth stages are .SECONDARY) instead of retraining.
+RECIPE_STAMP := $(RUN)/recipe.json
+.SECONDARY: $(DEPTH_ROOT)/consensus/consistency.json $(DEPTH_ROOT)/pi3/candidate.json $(DEPTH_ROOT)/j_seed/candidate.json \
+  $(DEPTH_ROOT)/j_seed_cv/candidate.json $(DEPTH_ROOT)/j_full/hybrid_depth.json $(DEPTH_ROOT)/sdet/detect.json \
+  $(DEPTH_ROOT)/sobj/objects.json $(DEPTH_ROOT)/final/hybrid_depth.json $(DEPTH_ROOT)/final_anc/hybrid_depth.json
+# The prerequisite is spelled as the depth rules spell their targets (DEPTH_ROOT, relative when RUN is), or make finds no rule.
+$(RECIPE_STAMP): $(DEPTH_ROOT)/$(if $(RECIPE_ANCHOR),final_anc,final)/hybrid_depth.json
+	rm -rf $(CONSISTENT_DEPTH)
+	rm -f $(SCENE_MESH) $(OBJECT_MESH) $(CLEAN_MESH) $(FINAL_MESH) $(FINAL_SCENE) $(FINAL_SCENE_LIGHT) $(SCENE_POINTS) $(OBJECT_POINTS) $(METRICS)/object.json
+	$(MAKE) reconstruct SCENE=$(SCENE) RUN=$(RUN) MASKS=$(MASKS) OBJECT_DEPTH_INPUT=$(RECIPE_MESH_DEPTH)
+	@printf '{"recipe": "final", "depth": "%s", "outline_seed": "%s", "pass_args": "%s", "anchor": %s}\n' '$(RECIPE_MESH_DEPTH)' '$(RECIPE_OUTLINE_SEED)' '$(RECIPE_PASS_ARGS)' '$(if $(RECIPE_ANCHOR),true,false)' > $@
+
+recipe: $(RECIPE_STAMP)
 
 # The refinement stage writes the PLY beside its depth. It is deliberately *not* derived from that rule
 # here: refine-gaussian rebuilds the depth its own stage depends on, so making this a derived target had
@@ -594,7 +740,8 @@ setup-gaussian:
 	$(HOME)/.venvs/me566-pgsr/bin/pip install numpy opencv-python-headless open3d plyfile
 	CUDA_HOME=/usr/local/cuda-12.9 TORCH_CUDA_ARCH_LIST=8.9 \
 	  NVCC_APPEND_FLAGS="-include cfloat -include cstdint" CXXFLAGS="-include cstdint" \
-	  $(HOME)/.venvs/me566-pgsr/bin/pip install --no-build-isolation gsplat==1.5.3
+	  $(HOME)/.venvs/me566-pgsr/bin/pip install --no-build-isolation gsplat==1.5.3 \
+	  git+https://github.com/rahul-goel/fused-ssim@a7c48d6dd7ac6dc39a7958c7c4452e0b10418f38
 
 evaluate: $(FINAL_MESH)
 	@$(call stage,Scoring mesh)
@@ -645,7 +792,7 @@ HOST_PATH := $(shell printenv PATH)
 VIEW_PLY = $(or $(PLY),$(if $(filter command line,$(origin PATH)),$(PATH),))
 view_ply:
 	@test -n "$(VIEW_PLY)" || { echo 'Use make view_ply PATH=path/to/file.ply (or PLY=...)'; exit 2; }
-	@/usr/bin/env PATH='$(HOST_PATH)' $(PYTHON) -m recon.apps.view_ply '$(VIEW_PLY)'
+	@/usr/bin/env PATH='$(HOST_PATH)' $(PYTHON) -m recon.apps.view_ply '$(VIEW_PLY)' $(if $(OPEN3D),--open3d)
 
 test:
 	$(PYTHON) -m pytest -q tests
@@ -664,4 +811,4 @@ endif
 
 construct:
 	@test -e "$(SCAN)" || { echo 'Use make construct path/to/images_or_video.mp4 or make construct SCAN=path'; exit 2; }
-	$(PYTHON) -m recon.apps.construct "$(SCAN)" --output "$(SCAN_OUTPUT)" --max-edge $(SCAN_MAX_EDGE) --sample-fps $(SCAN_FPS) $(if $(SCAN_MASKS),--masks "$(SCAN_MASKS)",) $(if $(SCAN_MASK_COMMAND),--mask-command '$(SCAN_MASK_COMMAND)',) $(if $(SCAN_COMPLETE_MASKS),--complete-masks,) $(if $(SCAN_REFINE_MASKS),--refine-masks,) --mask-dilate $(SCAN_MASK_DILATE) $(if $(SCAN_SCENE),--scene,)
+	$(PYTHON) -m recon.apps.construct "$(SCAN)" --output "$(SCAN_OUTPUT)" --max-edge $(SCAN_MAX_EDGE) --sample-fps $(SCAN_FPS) $(if $(SCAN_MASKS),--masks "$(SCAN_MASKS)",) $(if $(SCAN_MASK_COMMAND),--mask-command '$(SCAN_MASK_COMMAND)',) $(if $(SCAN_COMPLETE_MASKS),--complete-masks,) $(if $(SCAN_REFINE_MASKS),--refine-masks,) --mask-dilate $(SCAN_MASK_DILATE) $(if $(SCAN_SCENE),--scene,) $(if $(SCAN_START),--start $(SCAN_START),) $(if $(SCAN_END),--end $(SCAN_END),) --birefnet-python $(BIREFNET_PYTHON) $(if $(SCAN_BASE_ONLY),--base-only,)

@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """Refine our reconstruction against every photo with planar Gaussians (PGSR's architecture, our implementation).
 
+Reading guide (2026-11-30). This is the paper's "planar Gaussian fit with gated candidate pulls" (Sec. III-D). The final
+recipe runs it twice through `make recipe`: a 3,000-step outline pass (`--init-depth j_seed_cv --export expected`) and
+the 10,000-step final pass, which adds the two depth candidates (`--prior search ... --prior fused ...`, more with
+RECIPE_PRIORS) and SAM 3's outlines (`--prior-segments`). Where things are:
+  - build_parser(): every option, grouped (inputs and outputs; training schedule and PGSR's losses; densification;
+    the depth candidates; experimental options, off by default);
+  - main(): seven marked phases - setup, starting Gaussians, optimisers, depth candidates, training state, the
+    training loop, export;
+  - Views (photos and cameras), Gaussians3D (the planar Gaussians, the default representation since 2026-11-16;
+    Gaussians is the older 2D-surfel one), Priors (the candidates and their gates), point_trust, densify,
+    multiview_losses (PGSR's geometric and photometric terms), photometric_costs (the photometric judge);
+  - recon.depth.gaussian_extras: the optional parts (pose refinement, novel views, held-out scoring, snapshot
+    ensembles, the peer ablations of the paper's Fig. 6), re-exported here.
+The text below describes the losses and options in the order they were added.
+
 PGSR (Chen et al., "PGSR: Planar-based Gaussian Splatting for Efficient and High-Fidelity
 Surface Reconstruction", TVCG 2024) optimises flat Gaussians so that renderings match
 the photos while depth stays consistent within each view and across neighbouring
@@ -66,26 +81,25 @@ import torch.nn.functional as F
 
 from recon.common.colmap import parse_model
 from recon.depth.fusion.views import covisibility, neighbours
-
-
-def fit_settled(previous: torch.Tensor, current: torch.Tensor) -> bool:
-    """Whether the photometric fit has stopped improving: the drop in mean loss from one pass over the training views to
-    the next is no larger than the standard error of that difference (the passes' own spread over views). Used to switch
-    the multi-view and normal terms on per scene (--multiview-from settled) instead of at a fixed iteration."""
-    if len(previous) < 2 or len(current) < 2:
-        return False
-    drop = float(previous.mean() - current.mean())
-    error = float(torch.sqrt(previous.var() / len(previous) + current.var() / len(current)))
-    return drop <= error
-
-
-def paired_settled(previous: torch.Tensor, current: torch.Tensor) -> bool:
-    """Whether per-photo errors on the same photos have stopped improving: the mean drop from one measurement to the next
-    is no larger than its standard error (a paired test, so the photos' own differences in difficulty cancel)."""
-    if len(previous) != len(current) or len(current) < 2:
-        return False
-    drop = previous - current
-    return float(drop.mean()) <= float(drop.std() / len(drop) ** 0.5)
+from recon.depth.gaussian_extras import (  # noqa: F401 - optional parts, off by default; re-exported for existing imports
+    Appearance,
+    CameraSet,
+    axis_angle_matrices,
+    between_cameras,
+    calibrate_sources,
+    export_snapshot,
+    fit_settled,
+    gradient_image,
+    held_out_harm,
+    mip_filter,
+    paired_settled,
+    pca_losses,
+    pca_neighbours,
+    photometric_gate,
+    refined_viewmats,
+    snapshot_schedule,
+    write_refined_cameras,
+)
 
 
 def held_out_errors(gaussians: 'Gaussians', views: 'Views', frames: list[int]) -> torch.Tensor:
@@ -355,130 +369,6 @@ def load_gaussians(path: Path, device: str, center=np.zeros(3), radius: float = 
     return gaussians
 
 
-def axis_angle_matrices(vectors: torch.Tensor) -> torch.Tensor:
-    """(N, 3) axis-angle vectors to (N, 3, 3) rotations (Rodrigues), differentiable at zero."""
-    angle = vectors.norm(dim=-1, keepdim=True)
-    axis = vectors / angle.clamp(min=1e-12)
-    x, y, z = axis.unbind(-1)
-    zero = torch.zeros_like(x)
-    cross = torch.stack((zero, -z, y, z, zero, -x, -y, x, zero), -1).reshape(-1, 3, 3)
-    sin, cos = torch.sin(angle)[..., None], torch.cos(angle)[..., None]
-    eye = torch.eye(3, device=vectors.device).expand_as(cross)
-    # Near zero use the first-order form, whose gradient is exact there.
-    small = (angle < 1e-6)[..., None]
-    return torch.where(
-        small,
-        eye
-        + torch.stack(
-            (
-                zero,
-                -vectors[:, 2],
-                vectors[:, 1],
-                vectors[:, 2],
-                zero,
-                -vectors[:, 0],
-                -vectors[:, 1],
-                vectors[:, 0],
-                zero,
-            ),
-            -1,
-        ).reshape(-1, 3, 3),
-        eye + sin * cross + (1 - cos) * cross @ cross,
-    )
-
-
-def refined_viewmats(base: torch.Tensor, delta: torch.Tensor, radius: float) -> torch.Tensor:
-    """World-to-camera matrices with a per-camera correction (rotation, translation / radius) applied on the left."""
-    correction = torch.cat(
-        (torch.cat((axis_angle_matrices(delta[:, :3]), delta[:, 3:, None] * radius), 2), base[:, 3:]), 1
-    )
-    return correction @ base
-
-
-def write_refined_cameras(
-    model: Path, trajectory: Path, numbers: list[int], viewmats: np.ndarray, output: Path
-) -> None:
-    """The input COLMAP text model and trajectory with each frame's pose replaced by its refined one."""
-    from scipy.spatial.transform import Rotation
-    import csv
-
-    pose = {number: viewmats[i] for i, number in enumerate(numbers)}
-    (output / 'sparse_txt').mkdir(parents=True, exist_ok=True)
-    for name in ('cameras.txt', 'points3D.txt'):
-        (output / 'sparse_txt' / name).write_text((model / name).read_text())
-    lines = (model / 'images.txt').read_text().splitlines()
-    out, pose_line = [], True
-    for line in lines:
-        if line.startswith('#') or not line.strip() and pose_line:
-            out.append(line)
-            continue
-        if pose_line:
-            fields = line.split()
-            number = int(Path(fields[9]).stem)
-            if number in pose:
-                qx, qy, qz, qw = Rotation.from_matrix(pose[number][:3, :3]).as_quat()
-                fields[1:8] = [repr(float(v)) for v in (qw, qx, qy, qz, *pose[number][:3, 3])]
-            line = ' '.join(fields)
-        out.append(line)
-        pose_line = not pose_line
-    (output / 'sparse_txt' / 'images.txt').write_text('\n'.join(out) + '\n')
-    with trajectory.open(newline='') as stream:
-        reader = csv.DictReader(stream)
-        fields, rows = reader.fieldnames, list(reader)
-    for row in rows:
-        number = int(row['frame'])
-        if number in pose:
-            rotation = pose[number][:3, :3].T  # camera-to-world
-            centre = -rotation @ pose[number][:3, 3]
-            row.update(zip(('tx', 'ty', 'tz'), map(repr, map(float, centre))))
-            row.update(zip(('qx', 'qy', 'qz', 'qw'), map(repr, map(float, Rotation.from_matrix(rotation).as_quat()))))
-    with (output / 'trajectory.csv').open('w', newline='') as stream:
-        writer = csv.DictWriter(stream, fields)
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def held_out_harm(gaussians: 'Gaussians', views: 'Views', frames: list[int]) -> np.ndarray:
-    """Per Gaussian, the summed gradient of the held-out photos' L1 error (in pixels) by its opacity logit."""
-    harm = torch.zeros(len(gaussians.opacities), device=gaussians.means.device)
-    for index in frames:
-        image = gaussians(views, index)['image']
-        target = views.images[index]
-        with torch.no_grad():  # the photo's exposure, which the fit never saw
-            x, y = image.flatten(), target.flatten()
-            gain = ((x - x.mean()) * (y - y.mean())).sum() / ((x - x.mean()) ** 2).sum().clamp(min=1e-8)
-            offset = y.mean() - gain * x.mean()
-        error = (gain * image + offset - target).abs().sum() / 3
-        harm += torch.autograd.grad(error, gaussians.opacities)[0].reshape(-1).detach()
-    return harm.cpu().numpy()
-
-
-class CameraSet:
-    """Cameras with no photos, renderable like Views (viewmats, K, width, height)."""
-
-    def __init__(self, viewmats: torch.Tensor, K: torch.Tensor, width: int, height: int):
-        self.viewmats, self.K, self.width, self.height = viewmats, K, width, height
-
-
-def between_cameras(views: 'Views', train: list[int]) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
-    """A camera halfway between each pair of consecutive training cameras (rotation by spherical interpolation, centre
-    by the midpoint): views no photo was taken from, where the fit's geometry can be judged by how its renders look."""
-    from scipy.spatial.transform import Rotation, Slerp
-
-    mats, Ks, pairs = [], [], []
-    for a, b in zip(train[:-1], train[1:]):
-        Ra, Rb = views.rotations[a], views.rotations[b]
-        ca, cb = -Ra.T @ views.translations[a], -Rb.T @ views.translations[b]
-        R = Slerp([0, 1], Rotation.from_matrix(np.stack([Ra, Rb])))([0.5]).as_matrix()[0]
-        m = np.eye(4)
-        m[:3, :3] = R
-        m[:3, 3] = -R @ ((ca + cb) / 2)
-        mats.append(m)
-        Ks.append(((views.K[a] + views.K[b]) / 2).cpu().numpy())
-        pairs.append((views.numbers[a], views.numbers[b]))
-    return np.stack(mats), np.stack(Ks), pairs
-
-
 def save_gaussians(gaussians: 'Gaussians', path: Path) -> None:
     """Write the fitted Gaussians in the 3DGS PLY layout, which `load_gaussians` reads back."""
     from plyfile import PlyData, PlyElement
@@ -722,128 +612,6 @@ def rebuild(gaussians: 'Gaussians', optimiser: torch.optim.Adam, keep: torch.Ten
             optimiser.state[new] = state
         group['params'] = [new]
         setattr(gaussians, name, new)
-
-
-@torch.no_grad()
-def mip_filter(gaussians: 'Gaussians', views: 'Views', frames: list[int], chunk: int = 1 << 20) -> torch.Tensor:
-    """Each Gaussian's 3D filter size (Mip-Splatting's compute_3D_filter, reimplemented): the finest pixel footprint any
-    training camera gives it, depth / focal at the nearest camera that has it in front and inside its image (15% margin,
-    as Mip-Splatting), times sqrt(0.2) (Mip-Splatting's filter variance of 0.2 pixel^2). Gaussians no camera sees get
-    the largest footprint found."""
-    means = gaussians.means.detach()
-    best = torch.full((len(means),), float('inf'), device=means.device)
-    for start in range(0, len(means), chunk):
-        x = means[start : start + chunk]
-        for i in frames:
-            view, K = views.viewmats[i], views.K[i]
-            cam = x @ view[:3, :3].T + view[:3, 3]
-            z = cam[:, 2]
-            u = K[0, 0] * cam[:, 0] / z.clamp(min=1e-9) + K[0, 2]
-            v = K[1, 1] * cam[:, 1] / z.clamp(min=1e-9) + K[1, 2]
-            inside = (
-                (z > 1e-6)
-                & (u > -0.15 * views.width)
-                & (u < 1.15 * views.width)
-                & (v > -0.15 * views.height)
-                & (v < 1.15 * views.height)
-            )
-            size = torch.where(inside, z / torch.maximum(K[0, 0], K[1, 1]), torch.full_like(z, float('inf')))
-            best[start : start + chunk] = torch.minimum(best[start : start + chunk], size)
-    seen = torch.isfinite(best)
-    best[~seen] = best[seen].max() if seen.any() else 0.0
-    return best * math.sqrt(0.2)
-
-
-def pca_neighbours(means: torch.Tensor, k: int) -> torch.Tensor:
-    """Indices of each Gaussian centre's k nearest centres, itself included (PCAsplat's neighbourhood)."""
-    from scipy.spatial import cKDTree
-
-    points = means.detach().float().cpu().numpy()
-    _, index = cKDTree(points).query(points, k=k, workers=-1)
-    return torch.as_tensor(index, device=means.device)
-
-
-def pca_losses(
-    gaussians: 'Gaussians3D', neighbours: torch.Tensor, gamma: float = 1e-3, batch: int | None = None
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """PCAsplat's local-PCA regulariser (arXiv 2610.11011, eqs. 2-4; reimplemented, code unreleased): the covariance of
-    each centre's neighbourhood, its smallest eigenvalue (spread off the local surface) plus gamma x the gap between the
-    two in-plane eigenvalues (even tangent coverage), and 1 - |Gaussian normal . neighbourhood normal|. Acting on the
-    centres, it reaches Gaussians no view currently supervises. The neighbourhood normal is detached (a target). With
-    `batch`, a random subset of that many Gaussians estimates the same means (the eigen solve over all of them each step
-    made training 4x slower)."""
-    rows = torch.arange(len(neighbours), device=neighbours.device)
-    if batch and batch < len(rows):
-        rows = torch.randperm(len(rows), device=rows.device)[:batch]
-    x = gaussians.means[neighbours[rows]]  # B, k, 3
-    d = x - x.mean(1, keepdim=True)
-    cov = d.transpose(1, 2) @ d / neighbours.shape[1]
-    values, vec = torch.linalg.eigh(cov.double())  # eigenvalue gradients stay finite; the eigenvector is only a target
-    values = values.float()
-    eigen = (values[:, 0] + gamma * (values[:, 2] - values[:, 1]).abs()).mean()
-    normals = gaussians._normals()[rows]
-    alignment = (1 - (normals * vec[:, :, 0].float().detach()).sum(-1).abs()).mean()
-    return eigen, alignment
-
-
-class Appearance(torch.nn.Module):
-    """Decoupled appearance (VastGaussian, Lin et al., CVPR 2024, as GOF and Geometry-Grounded GS use it; our own
-    implementation): a per-photo embedding and a small CNN read the render at 1/32 resolution and return a per-pixel,
-    per-channel gain map, upsampled to full size and applied to the render in the L1 term only. Lighting and exposure
-    that vary across a photo (clouds, vignetting, auto-exposure) are fitted there instead of bending the geometry. The
-    last layer starts at zero, so the gain starts at 1."""
-
-    def __init__(self, frames: int, features: int = 64):
-        super().__init__()
-        self.embedding = torch.nn.Embedding(frames, features)
-        torch.nn.init.normal_(self.embedding.weight, std=1e-2)
-        layers, width = [torch.nn.Conv2d(3 + features, 256, 3, padding=1), torch.nn.ReLU()], 256
-        for _ in range(4):
-            layers += [
-                torch.nn.Upsample(scale_factor=2, mode='bilinear'),
-                torch.nn.Conv2d(width, width // 2, 3, padding=1),
-                torch.nn.ReLU(),
-            ]
-            width //= 2
-        last = torch.nn.Conv2d(width, 3, 3, padding=1)
-        torch.nn.init.zeros_(last.weight)
-        torch.nn.init.zeros_(last.bias)
-        self.net = torch.nn.Sequential(*layers, last)
-
-    def forward(self, image: torch.Tensor, frame: int) -> torch.Tensor:
-        height, width = image.shape[-2:]
-        small = F.interpolate(
-            image[None], size=(max(height // 32, 1), max(width // 32, 1)), mode='bilinear', antialias=True
-        )
-        e = self.embedding.weight[frame][None, :, None, None].expand(1, -1, *small.shape[-2:])
-        gain = self.net(torch.cat([small, e], 1))
-        return torch.exp(F.interpolate(gain, size=(height, width), mode='bilinear'))[0]
-
-
-def snapshot_schedule(count: int, growth_end: int, iterations: int) -> set[int]:
-    """Steps (1-based, after the step) of a snapshot ensemble: `count` evenly spaced points from the end of growth to the
-    end of training, the last being the final step (snapshot ensembling, Huang et al., ICLR 2017, without its cyclic
-    learning rate: here the snapshots are the late states of one ordinary run)."""
-    if count <= 0:
-        return set()
-    start = min(max(growth_end, 0), iterations)
-    return {start + round((iterations - start) * (k + 1) / count) for k in range(count)}
-
-
-def export_snapshot(gaussians: 'Gaussians', views, directory: Path) -> None:
-    """Write every frame's depth as the final export does, mid-training (through the working camera if training uses
-    larger photos), then restore the training camera."""
-    directory.mkdir(parents=True, exist_ok=True)
-    saved = views.K, views.width, views.height
-    if views.work_size is not None:
-        views.K, (views.width, views.height) = views.work_K, views.work_size
-    try:
-        with torch.no_grad():
-            for index, number in enumerate(views.numbers):
-                depth = gaussians.depth_only(views, index, export=True)
-                np.save(directory / f'{number:08d}_grounded.npy', depth.cpu().numpy().astype(np.float32))
-    finally:
-        views.K, views.width, views.height = saved
 
 
 def reset_opacity(gaussians: 'Gaussians', optimiser: torch.optim.Adam, ceiling: float = 0.01) -> None:
@@ -1208,48 +976,6 @@ class Priors:
         return (gate * clipped).sum() / total if total > 0 else rendered.sum() * 0
 
 
-def calibrate_sources(priors: 'Priors', views: 'Views', model: Path, tolerance: float, bins: int = 10) -> torch.Tensor:
-    """Per source, the chance its depth is right as a function of its gate, measured on this scene's own reliable sparse
-    points (2026-11-27, any-model judge): a point counts where its track has 3+ photos and its reprojection error is under
-    the scene's median; a source is right there when its depth is within `tolerance` of the point's. Returns
-    (sources, bins) probabilities, Laplace-smoothed. Laser-free. The sources are grounded to these points by one scale and
-    shift per photo, so all of them agree a little better there than elsewhere; the ranking between sources is what is used."""
-    rows = [l.split() for l in (model / 'points3D.txt').read_text().splitlines() if l and not l.startswith('#')]
-    error = np.array([float(r[7]) for r in rows])
-    keep = {
-        int(r[0]): np.array([float(x) for x in r[1:4]])
-        for r, e in zip(rows, error)
-        if e <= np.median(error) and (len(r) - 8) // 2 >= 3
-    }
-    lines = [l for l in (model / 'images.txt').read_text().splitlines() if l and not l.startswith('#')]
-    seen = {
-        int(Path(a.split()[9]).stem): [int(x) for x in b.split()[2::3] if int(x) in keep]
-        for a, b in zip(lines[::2], lines[1::2])
-    }
-    right = torch.zeros(len(priors.names), bins, dtype=torch.float64)
-    total = torch.zeros_like(right)
-    for i, n in enumerate(views.numbers):
-        ids = seen.get(n, [])
-        if not ids:
-            continue
-        X = torch.tensor(np.stack([keep[k] for k in ids]), dtype=torch.float32)
-        V, K = views.viewmats[i].cpu(), views.K[i].cpu()
-        c = X @ V[:3, :3].T + V[:3, 3]
-        u = (K[0, 0] * c[:, 0] / c[:, 2] + K[0, 2]).round().long()
-        v = (K[1, 1] * c[:, 1] / c[:, 2] + K[1, 2]).round().long()
-        ok = (c[:, 2] > 0) & (u >= 0) & (u < views.width) & (v >= 0) & (v < views.height)
-        u, v, z = u[ok], v[ok], c[ok, 2]
-        d = priors.depth[:, i, v, u].float()
-        g = priors.static[:, i, v, u].float()
-        has = d > 0
-        b = (g * bins).long().clamp(max=bins - 1)
-        hit = ((d - z).abs() <= tolerance * z) & has
-        for s_ in range(len(priors.names)):
-            total[s_].index_add_(0, b[s_][has[s_]], torch.ones(int(has[s_].sum()), dtype=torch.float64))
-            right[s_].index_add_(0, b[s_][hit[s_]], torch.ones(int(hit[s_].sum()), dtype=torch.float64))
-    return (right + 1) / (total + 2)
-
-
 def dump_targets(
     priors: 'Priors',
     views: 'Views',
@@ -1546,17 +1272,6 @@ def depth_seeds(
     return xyz, np.concatenate(rgb), np.concatenate(normals), spacing
 
 
-def gradient_image(gray: torch.Tensor) -> torch.Tensor:
-    """Sobel gradient magnitude of (N, H, W) grey images (the descriptor sweep's sharpest cost minimum, 2026-11-12)."""
-    kx = torch.tensor([[-1.0, 0.0, 1.0], [-2.0, 0.0, 2.0], [-1.0, 0.0, 1.0]], device=gray.device) / 8
-    out = []
-    for g in gray:  # one photo at a time keeps the memory to one image
-        x = F.pad(g[None, None], (1, 1, 1, 1), mode='replicate')
-        gx, gy = F.conv2d(x, kx[None, None])[0, 0], F.conv2d(x, kx.T[None, None])[0, 0]
-        out.append(torch.sqrt(gx**2 + gy**2 + 1e-12))
-    return torch.stack(out)
-
-
 def photometric_costs(
     depth,
     image: torch.Tensor,
@@ -1640,55 +1355,6 @@ def photometric_costs(
             plane_cost[v_all, u_all] = result
             out[s, i] = plane_cost.half().cpu()
     return out
-
-
-def photometric_gate(
-    cost: torch.Tensor, depth: torch.Tensor, tolerance: float, samples: int = 4_000
-) -> tuple[torch.Tensor, float | None, list[float]]:
-    """Per candidate and pixel, how close its photometric cost is to the best candidate's there: exp(-(gap / 3 sigma)^2).
-
-    sigma is the scene's own cost noise: the robust spread of the cost difference between two candidates whose depths
-    agree within `tolerance` at a pixel (they see the same surface, so their costs differ only by noise). A candidate
-    worse than the best by more than that noise loses its vote at that pixel. Returns the gate (S, N, H, W, half
-    precision; 1 where the cost is missing, so the caller keeps its geometric gate there), sigma, and each candidate's
-    share of the pixels it wins. Works one photo at a time.
-    """
-    S, N = cost.shape[:2]
-    rng = torch.Generator().manual_seed(0)
-    gaps = []
-    for i in range(N):
-        c, d = cost[:, i].float(), torch.stack([depth[s][i] for s in range(S)]).float()
-        for a_ in range(S):
-            for b_ in range(a_ + 1, S):
-                same = (
-                    torch.isfinite(c[a_])
-                    & torch.isfinite(c[b_])
-                    & (d[a_] > 0)
-                    & (d[b_] > 0)
-                    & ((d[a_] - d[b_]).abs() <= tolerance * d[b_])
-                )
-                g = (c[a_] - c[b_])[same]
-                if len(g) > samples:
-                    g = g[torch.randperm(len(g), generator=rng)[:samples]]
-                gaps.append(g)
-    gaps = torch.cat(gaps) if gaps else torch.zeros(0)
-    sigma = float(1.4826 * gaps.abs().median()) if len(gaps) >= 100 else None
-    if sigma is not None and sigma <= 0:
-        sigma = None
-    gate = torch.ones(cost.shape, dtype=torch.float16)
-    wins, total = torch.zeros(S), 0.0
-    for i in range(N):
-        c = cost[:, i].float()
-        filled = torch.where(torch.isfinite(c), c, torch.full_like(c, float('inf')))
-        best, winner = filled.min(0)
-        has = torch.isfinite(best)
-        total += float(has.sum())
-        wins += torch.stack([((winner == s) & has).sum() for s in range(S)]).float()
-        if sigma:
-            gap = filled - best[None]
-            g = torch.exp(-((gap / (3 * sigma)) ** 2))
-            gate[:, i] = torch.where(torch.isfinite(gap), g, torch.ones_like(g)).half()
-    return gate, sigma, (wins / max(total, 1.0)).tolist()
 
 
 def backproject(depth: torch.Tensor, K: torch.Tensor, u: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
@@ -1802,29 +1468,90 @@ def multiview_losses(
     return geometric, photometric
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
+    """The command line, grouped by role: inputs and outputs, the training schedule and PGSR's losses, densification,
+    the gated depth candidates, and the experimental options (off by default; the paper's ablations and diagnostics)."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('sequence', type=Path, help='Prepared sequence (frames/)')
-    parser.add_argument('--model', type=Path, required=True, help='Our COLMAP text model (sparse_txt)')
-    parser.add_argument('--init-points', type=Path, nargs='+', required=True, help='Our point clouds (object, scene)')
-    parser.add_argument(
+
+    group = parser.add_argument_group('Inputs and outputs')
+    group.add_argument('sequence', type=Path, help='Prepared sequence (frames/)')
+    group.add_argument('--model', type=Path, required=True, help='Our COLMAP text model (sparse_txt)')
+    group.add_argument('--init-points', type=Path, nargs='+', required=True, help='Our point clouds (object, scene)')
+    group.add_argument(
         '--init-depth',
         type=Path,
         help='Seed the object from these depth maps (<frame>_grounded.npy) instead of the first point '
         'cloud; the other clouds (e.g. the scene) are still used',
     )
-    parser.add_argument('--depth-seeds', type=int, default=300_000, help='Object surfels drawn from --init-depth')
-    parser.add_argument(
+    group.add_argument('--depth-seeds', type=int, default=300_000, help='Object surfels drawn from --init-depth')
+    group.add_argument(
         '--background-seeds',
         type=int,
         default=0,
         help='Background surfels drawn from --init-depth outside the masks (0: use the scene cloud)',
     )
-    parser.add_argument('--output-dir', type=Path, required=True)
-    parser.add_argument('--iterations', type=int, default=3000)
-    parser.add_argument('--max-points', type=int, default=300_000)
-    parser.add_argument('--neighbours', type=int, default=6)
-    parser.add_argument(
+    group.add_argument('--output-dir', type=Path, required=True)
+    group.add_argument('--max-points', type=int, default=300_000)
+    group.add_argument(
+        '--train-images',
+        type=Path,
+        help='Train on these photos (<frame>.png, e.g. the full-resolution undistorted photos LENS/image) instead '
+        'of the working frames; intrinsics are scaled to them and depth is still exported at the working size',
+    )
+    group.add_argument(
+        '--export-also',
+        type=Path,
+        help='Also write the depth in the other export mode (median <-> expected) to this folder, from the same Gaussians',
+    )
+    group.add_argument(
+        '--export-gaussians',
+        type=Path,
+        help='Also write the fitted Gaussians as a 3DGS-layout PLY (recon.surface.splat_views)',
+    )
+    group.add_argument(
+        '--principal-shift',
+        type=float,
+        default=0.0,
+        help='Shift our principal point (pixels) for --init-gaussians fitted in another frame (PGSR: 0.5)',
+    )
+    group.add_argument(
+        '--init-gaussians',
+        type=Path,
+        help='Start from trained 3D Gaussians (3DGS / PGSR point_cloud.ply in a normalised frame) instead '
+        'of seeding; with --init-frame LANDMARKS the frame is undone as twodgs.normalisation',
+    )
+    group.add_argument('--init-frame', type=Path, help='Landmarks the --init-gaussians frame was normalised by')
+    group.add_argument('--seed', type=int, default=0)
+    group.add_argument(
+        '--log-every', type=int, default=0, help='Print loss terms and multi-view usage every N iterations'
+    )
+    group.add_argument('--export-labels', type=Path, help='Write means and foreground probability as .npz')
+    group.add_argument(
+        '--trajectory', type=Path, help='Trajectory to rewrite with refined poses (default MODEL/../export)'
+    )
+    group.add_argument(
+        '--snapshots',
+        type=int,
+        default=0,
+        help='Also export depth at this many evenly spaced steps after growth stops (the last is the final '
+        'depth) into OUTPUT/snapshots/<step>/, for a snapshot ensemble (runs/tnt_diag/depth_median.py). '
+        '0 = off',
+    )
+    group.add_argument(
+        '--export',
+        choices=('median', 'expected'),
+        default='median',
+        help='Depth written out: where accumulated opacity passes 0.5 (2DGS), or the alpha-weighted mean',
+    )
+    group.add_argument('--init-opacity', type=float, default=0.9)
+    group.add_argument(
+        '--init-size', type=float, default=0.7, help='Starting surfel radius / nearest-neighbour spacing'
+    )
+
+    group = parser.add_argument_group("Training schedule and PGSR's losses")
+    group.add_argument('--iterations', type=int, default=3000)
+    group.add_argument('--neighbours', type=int, default=6)
+    group.add_argument(
         '--neighbour-select',
         choices=('band', 'covisible'),
         default='covisible',
@@ -1832,8 +1559,8 @@ def main() -> None:
         'preferred; default since 2026-11-15: Barn 17 -> 41 F, Caterpillar 18 -> 45, no dev scene worse), or by '
         'angle alone (band, the earlier default)',
     )
-    parser.add_argument('--geo-from', type=int, default=500)
-    parser.add_argument(
+    group.add_argument('--geo-from', type=int, default=500)
+    group.add_argument(
         '--multiview-from',
         choices=('fixed', 'settled', 'agreement'),
         default='fixed',
@@ -1842,7 +1569,7 @@ def main() -> None:
         'standard error (settled; 2026-11-19, PGSR starts both at 7000 of 30000), or once cross-view '
         'agreement, watched on a neighbour without training on it, settles by the same test (agreement)',
     )
-    parser.add_argument(
+    group.add_argument(
         '--stop',
         choices=('fixed', 'agreement', 'heldout', 'watch'),
         default='fixed',
@@ -1857,7 +1584,7 @@ def main() -> None:
         'saved as stopped_at for a second pass on every photo with that many --iterations; watch logs the '
         'held-out curve without stopping (diagnosis)',
     )
-    parser.add_argument(
+    group.add_argument(
         '--self-prior',
         choices=('off', 'agreement'),
         default='off',
@@ -1867,40 +1594,40 @@ def main() -> None:
         '(untextured or occluded surface) keep the geometry they had once it settled instead of drifting '
         'into facets or thinning out with further steps (off; 2026-11-26, DTU scan65/69)',
     )
-    parser.add_argument('--normal-weight', type=float, default=0.015)
-    parser.add_argument('--normal-from', type=int, default=0, help='First iteration of the depth-normal loss')
-    parser.add_argument('--geo-weight', type=float, default=0.03)
-    parser.add_argument('--ncc-weight', type=float, default=0.15)
-    parser.add_argument('--geo-threshold', type=float, default=1.0, help='Round-trip error (pixels) still used')
-    parser.add_argument('--samples', type=int, default=102400)
-    parser.add_argument(
+    group.add_argument('--normal-weight', type=float, default=0.015)
+    group.add_argument('--normal-from', type=int, default=0, help='First iteration of the depth-normal loss')
+    group.add_argument('--geo-weight', type=float, default=0.03)
+    group.add_argument('--ncc-weight', type=float, default=0.15)
+    group.add_argument('--geo-threshold', type=float, default=1.0, help='Round-trip error (pixels) still used')
+    group.add_argument('--samples', type=int, default=102400)
+    group.add_argument(
         '--patch-step',
         type=float,
         default=0.5,
         help='Pixels between the 7×7 NCC patch samples (at --ncc-scale); 0.5 as PGSR (3.5-px patch)',
     )
-    parser.add_argument(
+    group.add_argument(
         '--ncc-scale', type=float, default=1.0, help='Resolution of the grey images patches are matched on'
     )
-    parser.add_argument(
+    group.add_argument(
         '--geo-all-pixels',
         action=argparse.BooleanOptionalAction,
         default=True,
         help='Geometric term on every valid pixel (PGSR)',
     )
-    parser.add_argument(
+    group.add_argument(
         '--pgsr-normal-loss',
         action=argparse.BooleanOptionalAction,
         default=True,
         help="L1 between rendered and depth normals weighted by (1 - image gradient)² (PGSR's single-view loss)",
     )
-    parser.add_argument(
+    group.add_argument(
         '--squared-ncc',
         action=argparse.BooleanOptionalAction,
         default=True,
         help="PGSR's NCC cost: 1 - cc², leaving out patches that do not correlate (cost >= 0.9)",
     )
-    parser.add_argument(
+    group.add_argument(
         '--position-lr',
         type=float,
         nargs=2,
@@ -1908,263 +1635,28 @@ def main() -> None:
         metavar=('START', 'END'),
         help='Position learning rate × scene radius, decayed exponentially (3DGS / PGSR defaults)',
     )
-    parser.add_argument(
-        '--train-images',
-        type=Path,
-        help='Train on these photos (<frame>.png, e.g. the full-resolution undistorted photos LENS/image) instead '
-        'of the working frames; intrinsics are scaled to them and depth is still exported at the working size',
-    )
-    parser.add_argument(
-        '--export-also',
-        type=Path,
-        help='Also write the depth in the other export mode (median <-> expected) to this folder, from the same Gaussians',
-    )
-    parser.add_argument(
-        '--export-gaussians',
-        type=Path,
-        help='Also write the fitted Gaussians as a 3DGS-layout PLY (recon.surface.splat_views)',
-    )
-    parser.add_argument(
-        '--principal-shift',
-        type=float,
-        default=0.0,
-        help='Shift our principal point (pixels) for --init-gaussians fitted in another frame (PGSR: 0.5)',
-    )
-    parser.add_argument(
-        '--init-gaussians',
-        type=Path,
-        help='Start from trained 3D Gaussians (3DGS / PGSR point_cloud.ply in a normalised frame) instead '
-        'of seeding; with --init-frame LANDMARKS the frame is undone as twodgs.normalisation',
-    )
-    parser.add_argument(
+    group.add_argument(
         '--schedule-iterations',
         type=int,
         default=0,
         help='Decay the position learning rate over this many iterations instead of --iterations (to stop a '
         'run part-way through a longer schedule, e.g. at 7k of 30k; 0 = --iterations)',
     )
-    parser.add_argument('--init-frame', type=Path, help='Landmarks the --init-gaussians frame was normalised by')
-    parser.add_argument(
-        '--trim-every', type=int, default=0, help='Multi-view trim every N iterations (PGSR: 1000; 0 = off)'
-    )
-    parser.add_argument('--trim-views', type=int, default=2, help='Prune Gaussians seen on the surface by fewer views')
-    parser.add_argument(
+    group.add_argument(
         '--sh-degree', type=int, default=3, help='Spherical-harmonic colour degree, raised every 1000 iterations'
     )
-    parser.add_argument('--seed', type=int, default=0)
-    parser.add_argument(
-        '--membrane-gaps',
-        choices=('enclosed', 'all'),
-        default='enclosed',
-        help='Which gaps in the trusted depth the per-point trust\'s membrane spans: enclosed (a pane in its frame; '
-        'the default since 2026-11-11) or all (also open space past a silhouette)',
-    )
-    parser.add_argument(
-        '--log-every', type=int, default=0, help='Print loss terms and multi-view usage every N iterations'
-    )
-    parser.add_argument(
-        '--prior',
-        nargs=2,
-        action='append',
-        default=[],
-        metavar=('NAME', 'DIR'),
-        help='A depth source kept as a gated prior (repeat for several)',
-    )
-    parser.add_argument('--prior-weight', type=float, default=0.0)
-    parser.add_argument(
-        '--labels',
-        type=Path,
-        help='Object masks (<frame>.png) to supervise a per-Gaussian foreground label, for 3D '
-        'segmentation after an unmasked reconstruction; the label never moves the geometry',
-    )
-    parser.add_argument('--label-weight', type=float, default=0.5)
-    parser.add_argument('--label-from', type=int, default=500, help='Iteration the label loss starts at')
-    parser.add_argument('--export-labels', type=Path, help='Write means and foreground probability as .npz')
-    parser.add_argument(
-        '--label-solver',
-        choices=('fit', 'closed-form'),
-        default='fit',
-        help="fit trains the label by cross-entropy; closed-form solves it optimally in one "
-        "pass per view (FlashSplat's formulation), which needs no label loss at all",
-    )
-    parser.add_argument(
-        '--label-bias',
-        type=float,
-        default=1.0,
-        help='Background weight in the closed-form solve; above 1 demands more foreground '
-        'evidence (higher precision), below 1 keeps more surface (higher recall)',
-    )
-    parser.add_argument('--prior-sigma', type=float, default=0.005, help='Dynamic gate width (relative depth)')
-    parser.add_argument(
-        '--point-trust',
-        type=int,
-        default=0,
-        help='Every N steps, each Gaussian\'s trust from the whole sequence (point_trust) guides the points: 0 off',
-    )
-    parser.add_argument(
-        '--trust-fade',
-        type=float,
-        default=0.1,
-        help='With --point-trust: weight of the fade on points seen past more than supported',
-    )
-    parser.add_argument(
-        '--prior-realign',
-        type=int,
-        default=500,
-        help='With --prior-segments: re-fit the alignment to the current fit every N steps (0: only at the start)',
-    )
-    parser.add_argument(
-        '--prior-segments',
-        type=Path,
-        help='Object masks (<frame>_objects.npz, recon.depth.specular_objects): inside them each prior is shifted and '
-        'scaled to --init-depth on the surrounding ring, and the current fit may not veto it',
-    )
-    parser.add_argument('--prior-clip', type=float, default=0.01, help='Cap on the per-pixel relative difference')
-    parser.add_argument(
-        '--prior-tolerance', type=float, default=0.005, help='Static gate: relative agreement across views'
-    )
-    parser.add_argument(
-        '--anchor-share',
-        type=float,
-        default=0.0,
-        help="Structure-from-motion anchors: the camera solve's sparse points pull the rendered depth (robust, each "
-        'weighed by its own depth uncertainty); scaled at the first step to this share of the candidate pulls (0: off)',
-    )
-    parser.add_argument(
-        '--vignette',
-        choices=('off', 'learn'),
-        default='off',
-        help='Learn one radial brightness falloff for the camera (1 + a r^2 + b r^4) applied to the render',
-    )
-    parser.add_argument(
-        '--edge-weight',
-        choices=('off', 'adaptive'),
-        default='off',
-        help="Weigh the colour loss per image ring by the fit's own running colour error there",
-    )
-    parser.add_argument(
-        '--prior-noveto',
-        action='append',
-        default=[],
-        metavar='NAME',
-        help='A --prior the fit may not hold back (no closeness gate, no trust reduction, no clip; repeatable)',
-    )
-    parser.add_argument(
-        '--fit-veto',
-        choices=('on', 'off'),
-        default='on',
-        help="Whether a candidate's pull is weighed by its closeness to the current fit (on), or not at all (off: "
-        'the photos decide, through --prior-judge photometric and --rejudge-every)',
-    )
-    parser.add_argument(
-        '--prior-combine',
-        choices=('mean', 'best'),
-        default='mean',
-        help='How candidates share a pixel: every gated candidate pulls, weighted (mean), or only the one with the '
-        "strongest cross-view evidence (best), so an added candidate cannot dilute or blend the others' pull",
-    )
-    parser.add_argument(
-        '--dump-targets',
-        type=Path,
-        metavar='DIR',
-        help='Write each candidate-combining rule\'s per-pixel pull target (mean, best) to DIR and exit before training',
-    )
-    parser.add_argument(
-        '--dump-fit',
-        type=Path,
-        metavar='DIR',
-        help='With --dump-targets: a trained depth standing in for the current fit',
-    )
-    parser.add_argument(
-        '--prior-precision',
-        choices=('half', 'float'),
-        default='half',
-        help='Storage of the candidate depths (the pull targets): half saves memory but rounds each to 1 part in 2048',
-    )
-    parser.add_argument(
-        '--prior-judge',
-        choices=('geometric', 'photometric', 'both'),
-        default='geometric',
-        help="What decides each candidate's gate: its agreement with itself across views (geometric), how well the "
-        'photos match at its depth against the other candidates (photometric), or both multiplied',
-    )
-    parser.add_argument(
-        '--rejudge-every',
-        type=int,
-        default=0,
-        help='With --prior-judge photometric/both and --point-trust: every N steps (a multiple of --point-trust) the '
-        'photos re-judge the candidates and the current fit together, the fit deciding which photos see each '
-        'pixel, and point trust counts geometric support only as far as the photos confirm the fit (0: off)',
-    )
-    parser.add_argument(
-        '--photo-descriptor',
-        choices=('grey', 'gradient'),
-        default='grey',
-        help='Image the photometric judge matches patches on: grey, or its gradient magnitude',
-    )
-    parser.add_argument(
-        '--prior-static',
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help='Use the cross-view static gate (off: every source pixel weighs 1)',
-    )
-    parser.add_argument(
-        '--hold-out-every',
-        type=int,
-        default=0,
-        help='Leave every Nth photo out of the fit and score each Gaussian on them (0 = off)',
-    )
-    parser.add_argument('--hold-out-offset', type=int, default=4)
-    parser.add_argument(
-        '--novel-views',
-        action='store_true',
-        help='Also render a camera halfway between each pair of consecutive '
-        'training cameras: OUTPUT/novel/<k>_render.npy (RGB) and <k>_depth.npy, cameras in novel/cameras.npz',
-    )
-    parser.add_argument(
-        '--pose-from',
-        type=int,
-        default=0,
-        help='Refine every camera pose from this iteration (0 = off); cameras written to OUTPUT/poses',
-    )
-    parser.add_argument(
-        '--pose-lr',
-        type=float,
-        default=1e-4,
-        help='Adam step for the pose correction (radians; translation in scene radii)',
-    )
-    parser.add_argument(
-        '--trajectory', type=Path, help='Trajectory to rewrite with refined poses (default MODEL/../export)'
-    )
-    parser.add_argument(
+    group.add_argument(
         '--exposure-from',
         type=int,
         default=300,
         help='Learn a gain and offset per photo from this iteration (PGSR: 1000 of 30k; 0 = off)',
     )
-    parser.add_argument('--densify-from', type=int, default=500)
-    parser.add_argument('--densify-until', type=int, default=1500, help='0 turns densification off')
-    parser.add_argument(
-        '--snapshots',
-        type=int,
-        default=0,
-        help='Also export depth at this many evenly spaced steps after growth stops (the last is the final '
-        'depth) into OUTPUT/snapshots/<step>/, for a snapshot ensemble (runs/tnt_diag/depth_median.py). '
-        '0 = off',
-    )
-    parser.add_argument(
+    group.add_argument(
         '--fused-ssim',
         action='store_true',
         help='SSIM loss through the fused-ssim CUDA kernel (same window and constants; Taming 3DGS speed-up)',
     )
-    parser.add_argument(
-        '--selective-adam',
-        action='store_true',
-        help="gsplat's SelectiveAdam: Gaussians without a gradient this step keep their parameters and moments "
-        '(Taming 3DGS speed-up; an approximation of Adam, measured before use)',
-    )
-    parser.add_argument('--densify-every', type=int, default=100)
-    parser.add_argument(
+    group.add_argument(
         '--representation',
         choices=('surfel', 'planar', 'planar-isotropic'),
         default='planar',
@@ -2172,112 +1664,304 @@ def main() -> None:
         'Temples F on every development scene and both protocols, DTU unchanged; docs/LOG.md), 2DGS '
         'surfels, or planar starting round and unrotated as PGSR does from SfM points',
     )
-    parser.add_argument(
-        '--opacity-reset-every',
-        type=int,
-        default=0,
-        help='During densification, cap opacities at 0.01 every N iterations (PGSR / 3DGS: 3000; 0 = off)',
-    )
-    parser.add_argument(
-        '--abs-grad-threshold',
-        type=float,
-        default=0.0,
-        help='Also grow Gaussians whose mean absolute screen gradient exceeds this (PGSR: 0.0008; 0 = off)',
-    )
-    parser.add_argument(
-        '--max-screen-size',
-        type=float,
-        default=0.0,
-        help='After the first opacity reset, prune Gaussians wider than this many pixels (PGSR: 20; 0 = off)',
-    )
-    parser.add_argument(
-        '--abs-split-pixels',
-        type=float,
-        default=0.0,
-        help='Let the absolute gradient only split Gaussians wider than this many pixels on screen, never clone '
-        '(PGSR: 20; 0 = it grows any Gaussian)',
-    )
-    parser.add_argument(
-        '--world-prune',
-        type=float,
-        default=0.0,
-        help='While densifying, prune Gaussians larger than this x scene radius (PGSR: 0.1; 0 = off)',
-    )
-    parser.add_argument(
-        '--densify-all-losses',
-        action='store_true',
-        help='Densification statistics from the geometry render\'s screen gradients as well as the colour '
-        'render\'s, as PGSR, whose single render carries every loss (planar Gaussians; diagnostic)',
-    )
-    parser.add_argument(
+    group.add_argument(
         '--geo-ref-any-alpha',
         action='store_true',
         help='Multi-view terms on every pixel with rendered depth, as PGSR, not only where alpha > 0.5 (diagnostic)',
     )
-    parser.add_argument(
+    group.add_argument(
         '--geo-detach-other',
         action='store_true',
         help='No gradient into the neighbour view\'s depth through the multi-view terms (diagnostic)',
     )
-    parser.add_argument(
+    group.add_argument(
         '--opaque-other',
         action='store_true',
         help='Multi-view terms read the neighbour view\'s depth only where it is opaque (alpha > 0.5, as the '
         'reference view and the export), not wherever any Gaussian covers it: after an opacity reset a '
         'translucent pixel\'s depth blends the near surface with the background seen through a gap',
     )
-    parser.add_argument(
+
+    group = parser.add_argument_group('Densification and pruning')
+    group.add_argument(
+        '--trim-every', type=int, default=0, help='Multi-view trim every N iterations (PGSR: 1000; 0 = off)'
+    )
+    group.add_argument('--trim-views', type=int, default=2, help='Prune Gaussians seen on the surface by fewer views')
+    group.add_argument('--densify-from', type=int, default=500)
+    group.add_argument('--densify-until', type=int, default=1500, help='0 turns densification off')
+    group.add_argument('--densify-every', type=int, default=100)
+    group.add_argument(
+        '--opacity-reset-every',
+        type=int,
+        default=0,
+        help='During densification, cap opacities at 0.01 every N iterations (PGSR / 3DGS: 3000; 0 = off)',
+    )
+    group.add_argument(
+        '--abs-grad-threshold',
+        type=float,
+        default=0.0,
+        help='Also grow Gaussians whose mean absolute screen gradient exceeds this (PGSR: 0.0008; 0 = off)',
+    )
+    group.add_argument(
+        '--max-screen-size',
+        type=float,
+        default=0.0,
+        help='After the first opacity reset, prune Gaussians wider than this many pixels (PGSR: 20; 0 = off)',
+    )
+    group.add_argument(
+        '--abs-split-pixels',
+        type=float,
+        default=0.0,
+        help='Let the absolute gradient only split Gaussians wider than this many pixels on screen, never clone '
+        '(PGSR: 20; 0 = it grows any Gaussian)',
+    )
+    group.add_argument(
+        '--world-prune',
+        type=float,
+        default=0.0,
+        help='While densifying, prune Gaussians larger than this x scene radius (PGSR: 0.1; 0 = off)',
+    )
+    group.add_argument(
+        '--densify-all-losses',
+        action='store_true',
+        help='Densification statistics from the geometry render\'s screen gradients as well as the colour '
+        'render\'s, as PGSR, whose single render carries every loss (planar Gaussians; diagnostic)',
+    )
+    group.add_argument(
+        '--min-opacity',
+        type=float,
+        default=0.005,
+        help='Prune Gaussians below this opacity while densifying (3DGS / PGSR default 0.005; PGSR T&T script 0.05)',
+    )
+    group.add_argument(
+        '--grad-threshold', type=float, default=0.0002, help='Mean screen-space gradient that triggers growth'
+    )
+    group.add_argument(
+        '--split-size', type=float, default=0.01, help='Surfels larger than this × scene radius are split'
+    )
+
+    group = parser.add_argument_group('Depth candidates: the gated pulls (the judge)')
+    group.add_argument(
+        '--membrane-gaps',
+        choices=('enclosed', 'all'),
+        default='enclosed',
+        help='Which gaps in the trusted depth the per-point trust\'s membrane spans: enclosed (a pane in its frame; '
+        'the default since 2026-11-11) or all (also open space past a silhouette)',
+    )
+    group.add_argument(
+        '--prior',
+        nargs=2,
+        action='append',
+        default=[],
+        metavar=('NAME', 'DIR'),
+        help='A depth source kept as a gated prior (repeat for several)',
+    )
+    group.add_argument('--prior-weight', type=float, default=0.0)
+    group.add_argument('--prior-sigma', type=float, default=0.005, help='Dynamic gate width (relative depth)')
+    group.add_argument(
+        '--point-trust',
+        type=int,
+        default=0,
+        help='Every N steps, each Gaussian\'s trust from the whole sequence (point_trust) guides the points: 0 off',
+    )
+    group.add_argument(
+        '--trust-fade',
+        type=float,
+        default=0.1,
+        help='With --point-trust: weight of the fade on points seen past more than supported',
+    )
+    group.add_argument(
+        '--prior-realign',
+        type=int,
+        default=500,
+        help='With --prior-segments: re-fit the alignment to the current fit every N steps (0: only at the start)',
+    )
+    group.add_argument(
+        '--prior-segments',
+        type=Path,
+        help='Object masks (<frame>_objects.npz, recon.depth.specular_objects): inside them each prior is shifted and '
+        'scaled to --init-depth on the surrounding ring, and the current fit may not veto it',
+    )
+    group.add_argument('--prior-clip', type=float, default=0.01, help='Cap on the per-pixel relative difference')
+    group.add_argument(
+        '--prior-tolerance', type=float, default=0.005, help='Static gate: relative agreement across views'
+    )
+    group.add_argument(
+        '--anchor-share',
+        type=float,
+        default=0.0,
+        help="Structure-from-motion anchors: the camera solve's sparse points pull the rendered depth (robust, each "
+        'weighed by its own depth uncertainty); scaled at the first step to this share of the candidate pulls (0: off)',
+    )
+    group.add_argument(
+        '--prior-noveto',
+        action='append',
+        default=[],
+        metavar='NAME',
+        help='A --prior the fit may not hold back (no closeness gate, no trust reduction, no clip; repeatable)',
+    )
+    group.add_argument(
+        '--fit-veto',
+        choices=('on', 'off'),
+        default='on',
+        help="Whether a candidate's pull is weighed by its closeness to the current fit (on), or not at all (off: "
+        'the photos decide, through --prior-judge photometric and --rejudge-every)',
+    )
+    group.add_argument(
+        '--prior-combine',
+        choices=('mean', 'best'),
+        default='mean',
+        help='How candidates share a pixel: every gated candidate pulls, weighted (mean), or only the one with the '
+        "strongest cross-view evidence (best), so an added candidate cannot dilute or blend the others' pull",
+    )
+    group.add_argument(
+        '--dump-targets',
+        type=Path,
+        metavar='DIR',
+        help='Write each candidate-combining rule\'s per-pixel pull target (mean, best) to DIR and exit before training',
+    )
+    group.add_argument(
+        '--dump-fit',
+        type=Path,
+        metavar='DIR',
+        help='With --dump-targets: a trained depth standing in for the current fit',
+    )
+    group.add_argument(
+        '--prior-precision',
+        choices=('half', 'float'),
+        default='half',
+        help='Storage of the candidate depths (the pull targets): half saves memory but rounds each to 1 part in 2048',
+    )
+    group.add_argument(
+        '--prior-judge',
+        choices=('geometric', 'photometric', 'both'),
+        default='geometric',
+        help="What decides each candidate's gate: its agreement with itself across views (geometric), how well the "
+        'photos match at its depth against the other candidates (photometric), or both multiplied',
+    )
+    group.add_argument(
+        '--rejudge-every',
+        type=int,
+        default=0,
+        help='With --prior-judge photometric/both and --point-trust: every N steps (a multiple of --point-trust) the '
+        'photos re-judge the candidates and the current fit together, the fit deciding which photos see each '
+        'pixel, and point trust counts geometric support only as far as the photos confirm the fit (0: off)',
+    )
+    group.add_argument(
+        '--photo-descriptor',
+        choices=('grey', 'gradient'),
+        default='grey',
+        help='Image the photometric judge matches patches on: grey, or its gradient magnitude',
+    )
+    group.add_argument(
+        '--prior-static',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Use the cross-view static gate (off: every source pixel weighs 1)',
+    )
+
+    group = parser.add_argument_group('Experimental, off by default (paper ablations and diagnostics)')
+    group.add_argument(
+        '--labels',
+        type=Path,
+        help='Object masks (<frame>.png) to supervise a per-Gaussian foreground label, for 3D '
+        'segmentation after an unmasked reconstruction; the label never moves the geometry',
+    )
+    group.add_argument('--label-weight', type=float, default=0.5)
+    group.add_argument('--label-from', type=int, default=500, help='Iteration the label loss starts at')
+    group.add_argument(
+        '--label-solver',
+        choices=('fit', 'closed-form'),
+        default='fit',
+        help="fit trains the label by cross-entropy; closed-form solves it optimally in one "
+        "pass per view (FlashSplat's formulation), which needs no label loss at all",
+    )
+    group.add_argument(
+        '--label-bias',
+        type=float,
+        default=1.0,
+        help='Background weight in the closed-form solve; above 1 demands more foreground '
+        'evidence (higher precision), below 1 keeps more surface (higher recall)',
+    )
+    group.add_argument(
+        '--vignette',
+        choices=('off', 'learn'),
+        default='off',
+        help='Learn one radial brightness falloff for the camera (1 + a r^2 + b r^4) applied to the render',
+    )
+    group.add_argument(
+        '--edge-weight',
+        choices=('off', 'adaptive'),
+        default='off',
+        help="Weigh the colour loss per image ring by the fit's own running colour error there",
+    )
+    group.add_argument(
+        '--hold-out-every',
+        type=int,
+        default=0,
+        help='Leave every Nth photo out of the fit and score each Gaussian on them (0 = off)',
+    )
+    group.add_argument('--hold-out-offset', type=int, default=4)
+    group.add_argument(
+        '--novel-views',
+        action='store_true',
+        help='Also render a camera halfway between each pair of consecutive '
+        'training cameras: OUTPUT/novel/<k>_render.npy (RGB) and <k>_depth.npy, cameras in novel/cameras.npz',
+    )
+    group.add_argument(
+        '--pose-from',
+        type=int,
+        default=0,
+        help='Refine every camera pose from this iteration (0 = off); cameras written to OUTPUT/poses',
+    )
+    group.add_argument(
+        '--pose-lr',
+        type=float,
+        default=1e-4,
+        help='Adam step for the pose correction (radians; translation in scene radii)',
+    )
+    group.add_argument(
+        '--selective-adam',
+        action='store_true',
+        help="gsplat's SelectiveAdam: Gaussians without a gradient this step keep their parameters and moments "
+        '(Taming 3DGS speed-up; an approximation of Adam, measured before use)',
+    )
+    group.add_argument(
         '--mip-filter',
         action='store_true',
         help="Mip-Splatting's 3D filter on the in-plane axes: no Gaussian finer than its nearest view resolves",
     )
-    parser.add_argument(
+    group.add_argument(
         '--ray-colour',
         type=float,
         default=0.0,
         help="AmbiSuR's ray-colour variance, summed over pixels, at this weight (theirs 1e-5; 0 = off)",
     )
-    parser.add_argument(
+    group.add_argument(
         '--pca-weight',
         type=float,
         default=0.0,
         help="PCAsplat's local-PCA regulariser, this weight rising x10 by the end (theirs 1; 0 = off); starts with "
         "the multi-view terms; its normal term takes --normal-weight",
     )
-    parser.add_argument(
+    group.add_argument(
         '--pca-neighbours', type=int, default=16, help='Neighbourhood size of --pca-weight (the paper gives none)'
     )
-    parser.add_argument(
+    group.add_argument(
         '--appearance',
         choices=('off', 'cnn'),
         default='off',
         help='Decoupled appearance (VastGaussian / GOF): a per-photo gain map from a small CNN, in the L1 term',
     )
-    parser.add_argument(
-        '--min-opacity',
-        type=float,
-        default=0.005,
-        help='Prune Gaussians below this opacity while densifying (3DGS / PGSR default 0.005; PGSR T&T script 0.05)',
-    )
-    parser.add_argument(
-        '--grad-threshold', type=float, default=0.0002, help='Mean screen-space gradient that triggers growth'
-    )
-    parser.add_argument(
-        '--split-size', type=float, default=0.01, help='Surfels larger than this × scene radius are split'
-    )
-    parser.add_argument(
-        '--export',
-        choices=('median', 'expected'),
-        default='median',
-        help='Depth written out: where accumulated opacity passes 0.5 (2DGS), or the alpha-weighted mean',
-    )
-    parser.add_argument('--init-opacity', type=float, default=0.9)
-    parser.add_argument(
-        '--init-size', type=float, default=0.7, help='Starting surfel radius / nearest-neighbour spacing'
-    )
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
     if args.stop in ('heldout', 'watch') and not args.hold_out_every:
         parser.error('--stop heldout needs --hold-out-every')
+    # ---- 1. Setup: photos, cameras and each photo's neighbour views
     global FUSED_SSIM
     FUSED_SSIM = args.fused_ssim
     torch.manual_seed(args.seed)
@@ -2287,6 +1971,7 @@ def main() -> None:
     views = Views(args.sequence, args.model, device, args.principal_shift, args.labels, args.train_images)
     shared = covisibility(args.model, views.numbers) if args.neighbour_select == 'covisible' else None
     near = neighbours(views.rotations, views.translations, args.neighbours, (10.0, 35.0), shared)
+    # ---- 2. The starting Gaussians: seeded from depth and point clouds (default), or loaded from a trained model
     if args.init_depth is not None:
         parts = [depth_seeds(views, args.init_depth, args.sequence, args.depth_seeds, rng)]
         if args.background_seeds > 0:
@@ -2316,6 +2001,7 @@ def main() -> None:
                 args.init_size,
                 isotropic=args.representation == 'planar-isotropic',
             )
+    # ---- 3. Optimisers, and the optional learned terms (exposure, poses, vignette, anchors, appearance; off unless asked)
     horizon = args.schedule_iterations or args.iterations  # learning-rate decay length
     lr = lambda start, end, step: start * (end / start) ** min(step / horizon, 1)
     groups = [
@@ -2393,6 +2079,7 @@ def main() -> None:
         parser.error('--mip-filter, --ray-colour and --pca-weight need --representation planar')
     gaussians.ray_colour = args.ray_colour > 0
     pca_index, pca_start, pca_log = None, None, []
+    # ---- 4. Depth candidates: the gated pulls (--prior; the final recipe passes the plane search and the consensus depth)
     priors = None
     if args.prior and args.prior_weight > 0:
         priors = Priors(
@@ -2431,6 +2118,7 @@ def main() -> None:
         )
         print('targets:', json.dumps(report), flush=True)
         return
+    # ---- 5. Training state: held-out photos, densification statistics, stopping rules
     setup = time.time() - started
     order = []
     held_out = (
@@ -2461,6 +2149,7 @@ def main() -> None:
     # OUTPUT/profile.txt (2026-11-24: find where a training step's time goes before more speed work)
     window = [int(x) for x in os.environ['GS_PROFILE'].split(':')] if os.environ.get('GS_PROFILE') else None
     profiler = None
+    # ---- 6. The training loop: render, photometric + PGSR losses, candidate pulls, densification, point trust
     for step in range(args.iterations):
         if stop_now:
             break
@@ -2866,6 +2555,7 @@ def main() -> None:
             + profiler.key_averages().table(sort_by='cuda_time_total', row_limit=40)
             + '\n'
         )
+    # ---- 7. Export: depth for every photo (hybrid_depth.json), then the optional extras
     trained = time.time() - started - setup
     args.output_dir.mkdir(parents=True, exist_ok=True)
     pose_report = None

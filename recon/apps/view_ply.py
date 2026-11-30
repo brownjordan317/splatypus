@@ -111,25 +111,25 @@ def external_viewer(path: Path, prefer_open3d: bool = False) -> list[str] | None
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('path', type=Path)
-    p.add_argument('--point-size', type=int, default=2)
-    p.add_argument('--open3d', action='store_true', help='Use Open3D even when CloudCompare is installed')
-    a = p.parse_args()
-    if not a.path.is_file():
-        p.error(f'No such file: {a.path}')
-    command = external_viewer(a.path, a.open3d)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('path', type=Path)
+    parser.add_argument('--point-size', type=int, default=2)
+    parser.add_argument('--open3d', action='store_true', help='Use Open3D even when CloudCompare is installed')
+    args = parser.parse_args()
+    if not args.path.is_file():
+        parser.error(f'No such file: {args.path}')
+    command = external_viewer(args.path, args.open3d)
     if command:
-        print(f'{a.path.name}: {ply_size(a.path)}, opening in CloudCompare')
+        print(f'{args.path.name}: {ply_size(args.path)}, opening in CloudCompare')
         os.execve(command[0], command, clean_environment(dict(os.environ)))
-    geometry, summary = load(a.path)
-    print(f'{a.path.name}: {summary}')
+    geometry, summary = load(args.path)
+    print(f'{args.path.name}: {summary}')
     o3d.visualization.draw(
         geometry,
-        title=f'{a.path.name}: {summary}',
+        title=f'{args.path.name}: {summary}',
         show_skybox=False,
         bg_color=(1.0, 1.0, 1.0, 1.0),
-        point_size=a.point_size,
+        point_size=args.point_size,
         show_ui=True,
         width=1600,
         height=1000,

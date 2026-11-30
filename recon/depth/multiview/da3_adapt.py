@@ -73,30 +73,30 @@ def window_features(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('sequence', type=Path)
-    p.add_argument('--colmap-model', type=Path, required=True)
-    p.add_argument('--target-dir', type=Path, required=True, help='Refined fused depth (labels)')
-    p.add_argument('--confidence-dir', type=Path, required=True, help='Fusion confidence maps')
-    p.add_argument('--output', type=Path, required=True, help='Adapted head weights (.pt)')
-    p.add_argument('--checkpoint', default='depth-anything/DA3-GIANT')
-    p.add_argument('--window', type=int, default=16)
-    p.add_argument('--step', type=int, default=8)
-    p.add_argument('--process-res', type=int, default=756)
-    p.add_argument('--label-quantile', type=float, default=0.5)
-    p.add_argument('--anchor', type=float, default=0.1)
-    p.add_argument('--steps', type=int, default=300)
-    p.add_argument('--frames-per-step', type=int, default=4)
-    p.add_argument('--lr', type=float, default=1e-5)
-    a = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sequence', type=Path)
+    parser.add_argument('--colmap-model', type=Path, required=True)
+    parser.add_argument('--target-dir', type=Path, required=True, help='Refined fused depth (labels)')
+    parser.add_argument('--confidence-dir', type=Path, required=True, help='Fusion confidence maps')
+    parser.add_argument('--output', type=Path, required=True, help='Adapted head weights (.pt)')
+    parser.add_argument('--checkpoint', default='depth-anything/DA3-GIANT')
+    parser.add_argument('--window', type=int, default=16)
+    parser.add_argument('--step', type=int, default=8)
+    parser.add_argument('--process-res', type=int, default=756)
+    parser.add_argument('--label-quantile', type=float, default=0.5)
+    parser.add_argument('--anchor', type=float, default=0.1)
+    parser.add_argument('--steps', type=int, default=300)
+    parser.add_argument('--frames-per-step', type=int, default=4)
+    parser.add_argument('--lr', type=float, default=1e-5)
+    args = parser.parse_args()
     from depth_anything_3.api import DepthAnything3
 
-    intrinsics, _, frames = parse_model(a.colmap_model)
-    with spinner(f'Loading {a.checkpoint}'), contextlib.redirect_stdout(io.StringIO()):
-        api = DepthAnything3.from_pretrained(a.checkpoint).to('cuda').eval()
+    intrinsics, _, frames = parse_model(args.colmap_model)
+    with spinner(f'Loading {args.checkpoint}'), contextlib.redirect_stdout(io.StringIO()):
+        api = DepthAnything3.from_pretrained(args.checkpoint).to('cuda').eval()
     net = api.model
     images = [
-        cv2.cvtColor(cv2.imread(str(a.sequence / 'frames' / f'{number:08d}.png')), cv2.COLOR_BGR2RGB)
+        cv2.cvtColor(cv2.imread(str(args.sequence / 'frames' / f'{number:08d}.png')), cv2.COLOR_BGR2RGB)
         for number, *_ in frames
     ]
     extrinsics = np.tile(np.eye(4, dtype=np.float32), (len(frames), 1, 1))
@@ -108,10 +108,10 @@ def main() -> None:
     cache = []
     started = time.time()
     with torch.no_grad():
-        for window in bar(windows(len(frames), a.window, a.step), desc='DA3 features', unit='window'):
+        for window in bar(windows(len(frames), args.window, args.step), desc='DA3 features', unit='window'):
             index = list(window)
             layers, size, base = window_features(
-                api, [images[i] for i in index], extrinsics[index], matrices[index], a.process_res
+                api, [images[i] for i in index], extrinsics[index], matrices[index], args.process_res
             )
             cache.append({'index': index, 'layers': layers, 'size': size, 'base': base})
 
@@ -121,9 +121,9 @@ def main() -> None:
         height, width = item['base'].shape[-2:]  # head output resolution
         for slot, i in enumerate(item['index']):
             number = frames[i][0]
-            target_path = a.target_dir / f'{number:08d}_grounded.npy'
-            confidence_path = a.confidence_dir / f'{number:08d}_confidence.npy'
-            mask = cv2.imread(str(a.sequence / 'masks' / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE)
+            target_path = args.target_dir / f'{number:08d}_grounded.npy'
+            confidence_path = args.confidence_dir / f'{number:08d}_confidence.npy'
+            mask = cv2.imread(str(args.sequence / 'masks' / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE)
             if not target_path.is_file() or not confidence_path.is_file() or mask is None:
                 continue
             resize = lambda x: cv2.resize(x.astype(np.float32), (width, height), interpolation=cv2.INTER_NEAREST)
@@ -133,7 +133,7 @@ def main() -> None:
             valid = obj & (target > 0) & (base > 0)
             if valid.sum() < 500:
                 continue
-            label = valid & (confidence >= np.quantile(confidence[valid], a.label_quantile))
+            label = valid & (confidence >= np.quantile(confidence[valid], args.label_quantile))
             scale, shift = affine_fit(base[label], target[label])
             if scale <= 0:
                 continue
@@ -156,13 +156,13 @@ def main() -> None:
     head.train()
     for parameter in head.parameters():
         parameter.requires_grad_(True)
-    optimiser = torch.optim.Adam(head.parameters(), lr=a.lr)
+    optimiser = torch.optim.Adam(head.parameters(), lr=args.lr)
     rng = np.random.default_rng(0)
     losses = []
-    for step in bar(range(a.steps), desc='Adapting DA3 head', unit='step'):
+    for step in bar(range(args.steps), desc='Adapting DA3 head', unit='step'):
         item = samples[rng.integers(len(samples))]['window']
         choices = [s for s in samples if s['window'] is item]
-        chosen = [choices[j] for j in rng.choice(len(choices), min(a.frames_per_step, len(choices)), replace=False)]
+        chosen = [choices[j] for j in rng.choice(len(choices), min(args.frames_per_step, len(choices)), replace=False)]
         slots = [s['slot'] for s in chosen]
         layers = [(layer[:, slots].cuda().float(),) for layer in item['layers']]
         height, width = item['size']
@@ -174,26 +174,26 @@ def main() -> None:
         log_pred = torch.log(prediction.clamp(min=1e-6))
         loss = (log_pred - torch.log(target.clamp(min=1e-6))).abs()[label].mean()
         if anchor.any():
-            loss = loss + a.anchor * (log_pred - torch.log(base.clamp(min=1e-6))).abs()[anchor].mean()
+            loss = loss + args.anchor * (log_pred - torch.log(base.clamp(min=1e-6))).abs()[anchor].mean()
         optimiser.zero_grad()
         loss.backward()
         optimiser.step()
         losses.append(float(loss))
     head.eval()
-    a.output.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({k: v.detach().cpu() for k, v in head.state_dict().items()}, a.output)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({k: v.detach().cpu() for k, v in head.state_dict().items()}, args.output)
     report = {
-        'checkpoint': a.checkpoint,
+        'checkpoint': args.checkpoint,
         'frames': len(samples),
-        'steps': a.steps,
-        'lr': a.lr,
-        'label_quantile': a.label_quantile,
-        'anchor': a.anchor,
+        'steps': args.steps,
+        'lr': args.lr,
+        'label_quantile': args.label_quantile,
+        'anchor': args.anchor,
         'seconds': time.time() - started,
         'loss_first_20': float(np.mean(losses[:20])),
         'loss_last_20': float(np.mean(losses[-20:])),
     }
-    a.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
+    args.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
     done(
         f"DA3 head adapted on {len(samples)} frames: loss {report['loss_first_20']:.4f} -> {report['loss_last_20']:.4f}"
     )

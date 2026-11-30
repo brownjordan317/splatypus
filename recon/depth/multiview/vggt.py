@@ -52,30 +52,30 @@ def unpad_depth(depth: np.ndarray, original_shape: tuple[int, int]) -> np.ndarra
 def main(argv: list[str] | None = None, network=None):
     """Run the stage; `network` is an already-loaded VGGT to reuse (recon.depth.batch), and the loaded one is
     returned so the next job can."""
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('sequence', type=Path)
-    p.add_argument('--model', type=Path, required=True, help='Registered COLMAP sparse_txt model')
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sequence', type=Path)
+    parser.add_argument('--model', type=Path, required=True, help='Registered COLMAP sparse_txt model')
+    parser.add_argument(
         '--grounding-regions',
         type=int,
         default=1,
         help='Affine-fit the depth in this many regions of position and predicted depth, blended across the image, instead of one global fit per frame (1 keeps the global fit)',
     )
-    p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--checkpoint-dir', type=Path, help='Local Hugging Face VGGT-1B snapshot; default cached model')
-    p.add_argument('--window', type=int, default=16)
-    p.add_argument('--step', type=int, default=8)
-    p.add_argument('--max-frames', type=int)
-    p.add_argument(
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--checkpoint-dir', type=Path, help='Local Hugging Face VGGT-1B snapshot; default cached model')
+    parser.add_argument('--window', type=int, default=16)
+    parser.add_argument('--step', type=int, default=8)
+    parser.add_argument('--max-frames', type=int)
+    parser.add_argument(
         '--images', type=Path, help='Full-resolution photos (numbered files) to feed VGGT instead of the working frames'
     )
-    args = p.parse_args(argv)
+    args = parser.parse_args(argv)
     if args.window < 2 or args.step < 1 or args.step > args.window:
-        p.error('Need window >= 2 and 1 <= step <= window')
+        parser.error('Need window >= 2 and 1 <= step <= window')
     if args.max_frames is not None and args.max_frames < 2:
-        p.error('Need at least two frames')
+        parser.error('Need at least two frames')
     if not torch.cuda.is_available():
-        p.error('VGGT requires CUDA for this pipeline')
+        parser.error('VGGT requires CUDA for this pipeline')
     # VGGT itself calls the deprecated torch.cuda.amp.autocast; not actionable here.
     warnings.filterwarnings('ignore', category=FutureWarning, module='vggt')
     from huggingface_hub import snapshot_download
@@ -84,13 +84,13 @@ def main(argv: list[str] | None = None, network=None):
 
     checkpoint = args.checkpoint_dir or Path(snapshot_download('facebook/VGGT-1B', local_files_only=True))
     if not checkpoint.is_dir():
-        p.error(f'Missing VGGT checkpoint directory: {checkpoint}')
+        parser.error(f'Missing VGGT checkpoint directory: {checkpoint}')
     _, points, frames = parse_model(args.model)
     frames = [frame for frame in frames if (args.sequence / 'frames' / f'{frame[0]:08d}.png').is_file()]
     if args.max_frames:
         frames = frames[: args.max_frames]
     if len(frames) < 2:
-        p.error('Need at least two registered frames')
+        parser.error('Need at least two registered frames')
     args.output_dir.mkdir(parents=True, exist_ok=True)
     load_s = 0.0
     if network is None:

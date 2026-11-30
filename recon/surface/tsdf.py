@@ -334,16 +334,16 @@ def ray_spread(
     or one frame."""
     n = np.bincount(cells, minlength=count).astype(np.float64)
     mean = np.stack([np.bincount(cells, points[:, k], count) for k in range(3)], 1) / np.maximum(n, 1)[:, None]
-    d = points - mean[cells]
+    offsets = points - mean[cells]
     cov = np.zeros((count, 3, 3))
     for i in range(3):
         for j in range(i, 3):
-            cov[:, i, j] = cov[:, j, i] = np.bincount(cells, d[:, i] * d[:, j], count)
+            cov[:, i, j] = cov[:, j, i] = np.bincount(cells, offsets[:, i] * offsets[:, j], count)
     normal = np.linalg.eigh(cov)[1][:, :, 0]
     ray = points - cameras
     ray /= np.maximum(np.linalg.norm(ray, axis=1, keepdims=True), 1e-12)
     cosine = np.abs((ray * normal[cells]).sum(1))
-    along = np.abs((d * normal[cells]).sum(1)) / np.maximum(cosine, 1e-3)
+    along = np.abs((offsets * normal[cells]).sum(1)) / np.maximum(cosine, 1e-3)
     order = np.lexsort((along, cells))
     sorted_cells, sorted_along = cells[order], along[order]
     first = np.searchsorted(sorted_cells, np.arange(count))
@@ -476,10 +476,13 @@ def adaptive_tiles(
     boxes, voxels, capacity, bands = [], [], [], []
     stack = [(bounds, corners, centres, footprints, spread, 0)]
     while stack:
-        box, k, c, f, s, depth = stack.pop()
-        voxel = scale * float(np.median(f)) if len(f) else fallback
-        band = max(4 * voxel, BAND_SIGMAS * float(np.median(s))) if len(s) else 4 * voxel
-        need = max(floor, int(np.ceil(HASH_HEADROOM * len(k) * (base_voxel / voxel) ** 2 * band_growth(band, voxel))))
+        box, tile_corners, tile_centres, tile_footprints, tile_spread, depth = stack.pop()
+        voxel = scale * float(np.median(tile_footprints)) if len(tile_footprints) else fallback
+        band = max(4 * voxel, BAND_SIGMAS * float(np.median(tile_spread))) if len(tile_spread) else 4 * voxel
+        need = max(
+            floor,
+            int(np.ceil(HASH_HEADROOM * len(tile_corners) * (base_voxel / voxel) ** 2 * band_growth(band, voxel))),
+        )
         # depth cap 16, was 8 (2026-11-30): Courthouse with reference cameras kept a tile of 20.3 GiB at depth 8 and
         # stopped. A tile at the cap and over max_blocks always failed the budget check below, so a deeper cap changes no
         # run that finished before; it only lets dense regions of very large scenes split further.
@@ -490,9 +493,18 @@ def adaptive_tiles(
             bands.append(band)
             continue
         for low, high in octants(box):
-            touch = np.all((k + block_size >= low) & (k <= high), 1)
-            inside = np.all((c >= low) & (c < high), 1)
-            stack.append((np.stack([low, high]), k[touch], c[inside], f[inside], s[inside], depth + 1))
+            touch = np.all((tile_corners + block_size >= low) & (tile_corners <= high), 1)
+            inside = np.all((tile_centres >= low) & (tile_centres < high), 1)
+            stack.append(
+                (
+                    np.stack([low, high]),
+                    tile_corners[touch],
+                    tile_centres[inside],
+                    tile_footprints[inside],
+                    tile_spread[inside],
+                    depth + 1,
+                )
+            )
     return boxes, voxels, capacity, bands
 
 
@@ -513,21 +525,21 @@ def vertex_density(vertices: np.ndarray, densities: list) -> np.ndarray:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('sequence', type=Path)
-    p.add_argument('--model', type=Path, required=True)
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--depth-dir', type=Path, required=True)
-    p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--voxel', type=float, default=0.02)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sequence', type=Path)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--depth-dir', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--voxel', type=float, default=0.02)
+    parser.add_argument(
         '--simplify',
         action='store_true',
         help='Merge each tile\'s piece as it is extracted (recon.surface.simplify step 3, footprint bound, borders '
         'fixed) on CPU workers while the GPU fuses the next tile, so the full-resolution mesh is never built; '
         'writes OUTPUT.density.npy, each vertex\'s tile\'s original faces per unit area, for cleanup',
     )
-    p.add_argument(
+    parser.add_argument(
         '--adaptive-voxel',
         action='store_true',
         help='Voxel from each region\'s own resolution, overriding --voxel: half the median, over the surface '
@@ -535,14 +547,14 @@ def main() -> None:
         'frame gives that cell - two grid samples per best-view pixel (sampling theorem), so near, closely '
         'photographed surface gets a fine grid and background a coarse one. No setting to tune',
     )
-    p.add_argument(
+    parser.add_argument(
         '--voxel-noise',
         action='store_true',
         help='With --adaptive-voxel, each region\'s voxel no finer than the size whose 4-voxel band holds +-2 sigma '
         'of its single-view depth scatter along the viewing rays, as well as half its pixel footprint (off; '
         'under test 2026-11-19)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--band-scatter',
         action='store_true',
         help='With --adaptive-voxel, widen each tile\'s truncation band to cover its single-view depth scatter '
@@ -550,7 +562,7 @@ def main() -> None:
         'that disagree by more than the band break the surface into holes (Barn\'s glancing roof, '
         '2026-11-19). Off; under test',
     )
-    p.add_argument(
+    parser.add_argument(
         '--sdf-trunc',
         type=float,
         help='Truncation band in map units (default 4 voxels: a fixed 0.12 was 6 voxels at the default voxel '
@@ -558,27 +570,27 @@ def main() -> None:
     )
     # centroid since 2026-11-26: every Tanks and Temples dev scene, both protocols, within 0.07 F of inside, and the
     # border strips (the user's tiling lines) gone by eye (docs/LOG.md).
-    p.add_argument(
+    parser.add_argument(
         '--seams',
         choices=('inside', 'centroid'),
         default='centroid',
         help='Which triangles a tile keeps: all three corners inside its box (a triangle crossing a border '
         'is kept by neither tile) or its centroid in the box (kept by exactly one)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--tiles',
         type=int,
         default=0,
         help='With --bounds, mesh in this many cuts per axis and merge, so GPU memory is per tile '
         'and the voxel is no longer memory-bound; 0 picks the fewest cuts that fit',
     )
-    p.add_argument(
+    parser.add_argument(
         '--bounds-cloud',
         type=Path,
         help='Integrate only inside the box of this point cloud (its 1st-99th percentiles, widened by '
         '15%% of the extent each side), e.g. the object landmarks: the fine object mesh\'s box',
     )
-    p.add_argument(
+    parser.add_argument(
         '--bounds',
         type=float,
         nargs=6,
@@ -587,7 +599,7 @@ def main() -> None:
         'budget on the full scene; bounding it to the region of interest buys a much finer '
         'voxel from the same memory (the grid is sparse, so memory grows as 1 / voxel^2)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--bounds-cameras',
         type=float,
         metavar='SCALE',
@@ -595,10 +607,12 @@ def main() -> None:
         "camera's distance from their mean (1.1 is 3DGS's scene radius): a walk-around capture's region "
         'of interest from its own cameras',
     )
-    p.add_argument('--block-count', type=int, default=0, help='Voxel-block capacity; 0 sizes it from the depth maps')
-    p.add_argument('--device', choices=('cuda', 'cpu'), default='cuda')
-    p.add_argument('--discontinuity-tau', type=float, default=0.03)
-    p.add_argument(
+    parser.add_argument(
+        '--block-count', type=int, default=0, help='Voxel-block capacity; 0 sizes it from the depth maps'
+    )
+    parser.add_argument('--device', choices=('cuda', 'cpu'), default='cuda')
+    parser.add_argument('--discontinuity-tau', type=float, default=0.03)
+    parser.add_argument(
         '--max-grazing',
         type=float,
         default=0.0,
@@ -606,10 +620,10 @@ def main() -> None:
         'from its normal: a relative depth step per pixel above tan(angle) / focal length (PGSR\'s depth '
         'filter: 80; 0 = off). Follows each frame\'s focal length, where the fixed tau does not',
     )
-    p.add_argument('--min-depth', type=float, default=0.5)
-    p.add_argument('--max-depth', type=float, default=30.0)
-    p.add_argument('--max-frames', type=int)
-    p.add_argument(
+    parser.add_argument('--min-depth', type=float, default=0.5)
+    parser.add_argument('--max-depth', type=float, default=30.0)
+    parser.add_argument('--max-frames', type=int)
+    parser.add_argument(
         '--min-views',
         type=float,
         default=3.0,
@@ -617,7 +631,7 @@ def main() -> None:
         'surface seen by one or two frames is mostly floaters and '
         'ray-aligned shards at the edge of the capture',
     )
-    p.add_argument(
+    parser.add_argument(
         '--extra',
         type=Path,
         action='append',
@@ -625,7 +639,7 @@ def main() -> None:
         help='Extra frame set (repeatable): DIR/trajectory.csv, DIR/sparse_txt, DIR/depth, DIR/frames, '
         'fused after the real frames, numbered (k + 1) * 10^7 + i',
     )
-    a = p.parse_args()
+    args = parser.parse_args()
     clock, seconds, extract_s = time.perf_counter(), {}, 0.0
     profile, pairs, lap_clock = ({} if os.environ.get('TSDF_PROFILE') else None), 0, [time.perf_counter()]
 
@@ -644,74 +658,74 @@ def main() -> None:
         seconds[name] = round(now - clock, 1)
         clock = now
 
-    default_trunc = a.sdf_trunc is None
+    default_trunc = args.sdf_trunc is None
     if default_trunc:
-        a.sdf_trunc = 4 * a.voxel
+        args.sdf_trunc = 4 * args.voxel
     if (
-        a.voxel <= 0
-        or a.sdf_trunc <= 0
-        or a.block_count < 0
-        or a.discontinuity_tau <= 0
-        or a.min_depth <= 0
-        or a.max_depth <= a.min_depth
+        args.voxel <= 0
+        or args.sdf_trunc <= 0
+        or args.block_count < 0
+        or args.discontinuity_tau <= 0
+        or args.min_depth <= 0
+        or args.max_depth <= args.min_depth
     ):
-        p.error('Invalid voxel, depth, or discontinuity settings')
-    if a.band_scatter and not a.adaptive_voxel:
-        p.error('--band-scatter needs --adaptive-voxel')
-    if a.device == 'cuda' and not o3d.core.cuda.is_available():
-        p.error('Open3D CUDA is unavailable; use --device cpu')
-    poses = load_poses(a.trajectory)
-    intrinsics = frame_intrinsics(a.model)
+        parser.error('Invalid voxel, depth, or discontinuity settings')
+    if args.band_scatter and not args.adaptive_voxel:
+        parser.error('--band-scatter needs --adaptive-voxel')
+    if args.device == 'cuda' and not o3d.core.cuda.is_available():
+        parser.error('Open3D CUDA is unavailable; use --device cpu')
+    poses = load_poses(args.trajectory)
+    intrinsics = frame_intrinsics(args.model)
     sources = {}  # frame id -> (depth dir, image dir, file frame number)
-    for k, extra in enumerate(a.extra):
+    for k, extra in enumerate(args.extra):
         offset = (k + 1) * EXTRA_OFFSET
         extra_k = frame_intrinsics(extra / 'sparse_txt')
         for frame_id, pose in load_poses(extra / 'trajectory.csv').items():
             poses[offset + frame_id] = pose
             intrinsics[offset + frame_id] = extra_k[frame_id]
             sources[offset + frame_id] = (extra / 'depth', extra / 'frames', frame_id)
-    device = o3d.core.Device('CUDA:0' if a.device == 'cuda' else 'CPU:0')
-    truncation_voxels = a.sdf_trunc / a.voxel
+    device = o3d.core.Device('CUDA:0' if args.device == 'cuda' else 'CPU:0')
+    truncation_voxels = args.sdf_trunc / args.voxel
 
     def load_depth(frame_id):
         """Validated depth with rejected pixels zeroed, or None if the frame has none."""
-        depth_dir, _, number = sources.get(frame_id, (a.depth_dir, None, frame_id))
+        depth_dir, _, number = sources.get(frame_id, (args.depth_dir, None, frame_id))
         depth_path = depth_dir / f'{number:08d}_grounded.npy'
         if not depth_path.is_file():
             return None  # depth stage rejected this frame
         depth = np.load(depth_path, allow_pickle=False).astype('float32')
-        tau = a.discontinuity_tau
-        if a.max_grazing:
+        tau = args.discontinuity_tau
+        if args.max_grazing:
             K = intrinsics[frame_id]
-            tau = np.tan(np.deg2rad(a.max_grazing)) / np.sqrt(K[0, 0] * K[1, 1])
-        valid = depth_validity(depth, a.min_depth, a.max_depth, tau)
+            tau = np.tan(np.deg2rad(args.max_grazing)) / np.sqrt(K[0, 0] * K[1, 1])
+        valid = depth_validity(depth, args.min_depth, args.max_depth, tau)
         return np.where(valid, depth, 0).astype('float32')
 
     def load(frame_id):
         metric = load_depth(frame_id)
         if metric is None:
             return None
-        _, image_dir, number = sources.get(frame_id, (None, a.sequence / 'frames', frame_id))
+        _, image_dir, number = sources.get(frame_id, (None, args.sequence / 'frames', frame_id))
         image = cv2.imread(str(image_dir / f'{number:08d}.png'), cv2.IMREAD_COLOR)
         if image is None or image.shape[:2] != metric.shape:
             raise ValueError(f'Frame/depth mismatch {frame_id}')
         color = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)  # 8-bit; widened to float only where it is used
         return metric, color, int(np.count_nonzero(metric))
 
-    frame_ids = sorted(f for f in poses if f not in sources)[: a.max_frames] + sorted(sources)
-    bounds = np.array(a.bounds, dtype=np.float64).reshape(2, 3) if a.bounds else None
-    if a.bounds_cloud is not None:
-        cloud = np.asarray(o3d.io.read_point_cloud(str(a.bounds_cloud)).points)
+    frame_ids = sorted(f for f in poses if f not in sources)[: args.max_frames] + sorted(sources)
+    bounds = np.array(args.bounds, dtype=np.float64).reshape(2, 3) if args.bounds else None
+    if args.bounds_cloud is not None:
+        cloud = np.asarray(o3d.io.read_point_cloud(str(args.bounds_cloud)).points)
         if not len(cloud):
-            p.error(f'No points in {a.bounds_cloud}')
+            parser.error(f'No points in {args.bounds_cloud}')
         low, high = np.percentile(cloud, 1, 0), np.percentile(cloud, 99, 0)
         bounds = np.stack([low - 0.15 * (high - low), high + 0.15 * (high - low)])
-    if a.bounds_cameras is not None:
-        bounds = camera_bounds(np.array([poses[f][1] for f in frame_ids if f not in sources]), a.bounds_cameras)
+    if args.bounds_cameras is not None:
+        bounds = camera_bounds(np.array([poses[f][1] for f in frame_ids if f not in sources]), args.bounds_cameras)
     if bounds is not None:
         bounds = np.stack([bounds.min(0), bounds.max(0)])
     cells = None
-    if a.adaptive_voxel:
+    if args.adaptive_voxel:
         with spinner('Measuring best-view pixel footprints'):
             real = [f for f in frame_ids if f not in sources]
             first = pixel_size = None
@@ -721,34 +735,34 @@ def main() -> None:
                     pixel_size = np.median(first[first > 0]) / np.sqrt(intrinsics[f][0, 0] * intrinsics[f][1, 1])
                     break
             if pixel_size is None:
-                p.error('No valid depth to measure the pixel footprint')
+                parser.error('No valid depth to measure the pixel footprint')
             # cells of 16 typical pixels: fine enough to separate near from far surface, coarse enough to hold
             # observations from several frames
             cells = surface_footprints(
                 ((load_depth(f), intrinsics[f], *poses[f]) for f in real),
                 16 * pixel_size,
-                noise=a.voxel_noise,
-                scatter=a.band_scatter,
+                noise=args.voxel_noise,
+                scatter=args.band_scatter,
             )
             if bounds is not None:
                 inside = np.all((cells[0] >= bounds[0]) & (cells[0] < bounds[1]), 1)
                 cells = tuple(x[inside] for x in cells)
-        a.voxel = tile_voxels(*cells[:2], None, 1, NYQUIST, a.voxel)[0]
+        args.voxel = tile_voxels(*cells[:2], None, 1, NYQUIST, args.voxel)[0]
         if default_trunc:
-            a.sdf_trunc = 4 * a.voxel
-        truncation_voxels = a.sdf_trunc / a.voxel
-    block_count = a.block_count
-    block_size = a.voxel * BLOCK_RESOLUTION
+            args.sdf_trunc = 4 * args.voxel
+        truncation_voxels = args.sdf_trunc / args.voxel
+    block_count = args.block_count
+    block_size = args.voxel * BLOCK_RESOLUTION
     keys = None
     if not block_count:
         # Open3D's CUDA hash map silently drops inserts and corrupts the volume
         # well before it is full (see HASH_HEADROOM), so keep load under ~17%.
         # The old fixed 100000 stays the floor; small voxels need far more.
         with spinner('Sizing the TSDF volume'):
-            keys = estimate_block_keys(frame_ids, load_depth, intrinsics, poses, a.voxel, a.sdf_trunc, bounds)
+            keys = estimate_block_keys(frame_ids, load_depth, intrinsics, poses, args.voxel, args.sdf_trunc, bounds)
         block_count = max(100000, HASH_HEADROOM * len(keys))
     budget = None
-    if a.device == 'cuda':
+    if args.device == 'cuda':
         import torch
 
         free, _ = torch.cuda.mem_get_info()
@@ -757,15 +771,15 @@ def main() -> None:
         # their own buffers, and an out-of-memory there surfaces as the same illegal memory access. Tanks and
         # Temples tiles finished at up to 10.2 GiB and failed at 13.3-17.0 GiB of blocks, with 22 GiB free.
         tile_budget = 0.4 * free
-        if block_count * BYTES_PER_BLOCK > budget and a.tiles == 1:
-            p.error(
+        if block_count * BYTES_PER_BLOCK > budget and args.tiles == 1:
+            parser.error(
                 f'TSDF needs about {block_count * BYTES_PER_BLOCK / 2**30:.1f} GiB but '
                 f'{free / 2**30:.1f} GiB GPU memory is free; use a larger --voxel or allow tiling'
             )
     # Tiling: memory grows with the surface area in the grid, so cutting the box into t^3 tiles cuts the
     # requirement by about t^2 and the voxel stops being memory-bound. Only the tile changes; every frame
     # that can reach it is still integrated, so a tile's surface is the same as the untiled one.
-    splits = a.tiles
+    splits = args.tiles
     if not splits and budget is not None:
         splits = (
             1
@@ -787,7 +801,7 @@ def main() -> None:
             bounds = np.stack([np.min([b[0] for b in extent], 0), np.max([b[1] for b in extent], 0)])
         else:
             splits = 1
-    adaptive = cells is not None and not a.tiles and budget is not None and bounds is not None and keys is not None
+    adaptive = cells is not None and not args.tiles and budget is not None and bounds is not None and keys is not None
     if adaptive:
         boxes, voxels, tile_capacity, bands = adaptive_tiles(
             bounds,
@@ -795,7 +809,7 @@ def main() -> None:
             block_size,
             cells,
             NYQUIST,
-            a.voxel,
+            args.voxel,
             int(tile_budget // BYTES_PER_BLOCK),
         )
         if len(boxes) == 1:
@@ -804,13 +818,13 @@ def main() -> None:
             f'TSDF in {len(boxes)} octree tiles, voxel {min(voxels):.5f}-{max(voxels):.5f}, '
             + (
                 f'band {min(b / v for b, v in zip(bands, voxels)):.1f}-{max(b / v for b, v in zip(bands, voxels)):.1f} voxels, '
-                if a.band_scatter
+                if args.band_scatter
                 else ''
             )
             + f'up to {max(tile_capacity) * BYTES_PER_BLOCK / 2**30:.1f} GiB each'
         )
         if max(tile_capacity) * BYTES_PER_BLOCK > tile_budget:
-            p.error(
+            parser.error(
                 f'The busiest tile needs {max(tile_capacity) * BYTES_PER_BLOCK / 2**30:.1f} GiB; free GPU memory and retry'
             )
     else:
@@ -830,16 +844,16 @@ def main() -> None:
                         max(100000, HASH_HEADROOM * n) for n in tile_block_counts(corners, boxes, block_size)
                     ]
                     if cells is not None:  # surface area in blocks grows as 1 / voxel^2
-                        voxels = tile_voxels(*cells[:2], bounds, splits, NYQUIST, a.voxel)
+                        voxels = tile_voxels(*cells[:2], bounds, splits, NYQUIST, args.voxel)
                         tile_capacity = [
-                            max(100000, int(np.ceil(c * (a.voxel / v) ** 2))) for c, v in zip(tile_capacity, voxels)
+                            max(100000, int(np.ceil(c * (args.voxel / v) ** 2))) for c, v in zip(tile_capacity, voxels)
                         ]
-                    if a.tiles or budget is None or max(tile_capacity) * BYTES_PER_BLOCK <= tile_budget:
+                    if args.tiles or budget is None or max(tile_capacity) * BYTES_PER_BLOCK <= tile_budget:
                         break
                     if max(tile_capacity) <= 100000:
                         # Every tile is already at the 100000-block floor, so cutting finer cannot shrink it: the GPU has too
                         # little free memory (2026-11-09: another process held some, and this loop spun for two days).
-                        p.error(
+                        parser.error(
                             f'Each tile needs at least {100000 * BYTES_PER_BLOCK / 2**30:.1f} GiB but only '
                             f'{tile_budget / 2**30:.1f} GiB is available per tile; free GPU memory and retry'
                         )
@@ -850,14 +864,14 @@ def main() -> None:
                 f'up to {max(tile_capacity) * BYTES_PER_BLOCK / 2**30:.1f} GiB each'
             )
             if budget is not None and max(tile_capacity) * BYTES_PER_BLOCK > tile_budget:
-                p.error(
+                parser.error(
                     f'The busiest tile needs {max(tile_capacity) * BYTES_PER_BLOCK / 2**30:.1f} GiB; use more --tiles'
                 )
     if not adaptive:
         voxels = (
-            tile_voxels(*cells[:2], bounds, splits, NYQUIST, a.voxel)
+            tile_voxels(*cells[:2], bounds, splits, NYQUIST, args.voxel)
             if cells is not None and len(boxes) > 1
-            else [a.voxel] * len(boxes)
+            else [args.voxel] * len(boxes)
         )
         bands = [None] * len(boxes)
     cache: dict[int, tuple] = {}
@@ -883,7 +897,7 @@ def main() -> None:
 
         if torch.cuda.is_available():
             gpu_free_at_start = torch.cuda.mem_get_info()[0]
-            if a.device == 'cuda' and not os.environ.get('TSDF_CPU_HELPERS'):
+            if args.device == 'cuda' and not os.environ.get('TSDF_CPU_HELPERS'):
                 from torch.utils import dlpack
 
                 gpu = torch
@@ -925,7 +939,7 @@ def main() -> None:
     meshes = []
     densities = []  # (box, original faces per unit area) of each simplified piece
     reader = ThreadPoolExecutor(4)
-    if a.simplify:
+    if args.simplify:
         from recon.surface.simplify import simplify_tile, worker_pool
 
         merger, workers = worker_pool()
@@ -934,8 +948,8 @@ def main() -> None:
             # pieces wait in the pool's queue as copies: keep at most `limit` pending
             pending = [i for i, m in enumerate(meshes) if not isinstance(m, tuple)]
             for i in pending[: max(0, len(pending) - limit)]:
-                v, f, c, density = meshes[i].result()
-                meshes[i] = (v, f, c)
+                vertices, faces, colours, density = meshes[i].result()
+                meshes[i] = (vertices, faces, colours)
                 densities[i] = (densities[i], density)
 
     sizing = block_corners(keys, block_size) if keys is not None else None  # the loop reuses the name keys
@@ -946,7 +960,7 @@ def main() -> None:
     # --seams centroid: the tiles partition the box their union spans; octants that replace a tile partition it too.
     seam_bounds = (
         np.array([np.min([b[0] for b in boxes], 0), np.max([b[1] for b in boxes], 0)])
-        if a.seams == 'centroid' and len(boxes) > 1
+        if args.seams == 'centroid' and len(boxes) > 1
         else None
     )
     for tile_index, box in enumerate(boxes):
@@ -955,8 +969,8 @@ def main() -> None:
         # (2026-11-15, Barn on reference poses: out of memory inside a tile the estimate said fits).
         try:
             voxel = voxels[tile_index]
-            trunc = 4 * voxel if (cells is not None and default_trunc) else a.sdf_trunc
-            if a.band_scatter and bands[tile_index] is not None:
+            trunc = 4 * voxel if (cells is not None and default_trunc) else args.sdf_trunc
+            if args.band_scatter and bands[tile_index] is not None:
                 trunc = bands[tile_index]
             truncation_voxels = trunc / voxel
             capacity = tile_capacity[tile_index] if len(boxes) > 1 else block_count
@@ -1052,7 +1066,7 @@ def main() -> None:
                         K_tensor,
                         E_tensor,
                         depth_scale=1.0,
-                        depth_max=a.max_depth,
+                        depth_max=args.max_depth,
                         trunc_voxel_multiplier=truncation_voxels,
                     )
                 except RuntimeError as error:
@@ -1088,7 +1102,7 @@ def main() -> None:
                     K_tensor,
                     E_tensor,
                     depth_scale=1.0,
-                    depth_max=a.max_depth,
+                    depth_max=args.max_depth,
                     trunc_voxel_multiplier=truncation_voxels,
                 )
                 lap('integrate')
@@ -1109,7 +1123,7 @@ def main() -> None:
                 lap('frames_tail')
                 extract_start = time.perf_counter()
                 if os.environ.get('TSDF_LEGACY_CROP'):
-                    piece = volume.extract_triangle_mesh(weight_threshold=a.min_views).to_legacy()
+                    piece = volume.extract_triangle_mesh(weight_threshold=args.min_views).to_legacy()
                     extract_s += time.perf_counter() - extract_start
                     lap('tile_extract')
                     arrays = None
@@ -1129,7 +1143,7 @@ def main() -> None:
                     # (bounds inclusive), triangles whose three corners are kept. crop also ran its whole-mesh tidy-up
                     # on every tile (Barn: 129 s of 386 tiles); the cleanup stage removes degenerate and duplicate
                     # triangles for the joined mesh anyway (2026-11-24).
-                    piece = volume.extract_triangle_mesh(weight_threshold=a.min_views)
+                    piece = volume.extract_triangle_mesh(weight_threshold=args.min_views)
                     extract_s += time.perf_counter() - extract_start
                     lap('tile_extract')
                     if gpu is not None:
@@ -1149,7 +1163,7 @@ def main() -> None:
                             seam_bounds,
                         )
                 if arrays is not None:
-                    if a.simplify:
+                    if args.simplify:
                         meshes.append(merger.submit(simplify_tile, *arrays))
                         densities.append(box)
                         settle(2 * workers)
@@ -1209,7 +1223,7 @@ def main() -> None:
         seconds['loop_profile'] = {k: round(v, 1) for k, v in profile.items()}
         seconds['tile_frame_pairs'] = pairs
     reader.shutdown()
-    if a.simplify:
+    if args.simplify:
         settle(0)
         merger.shutdown()
     # Valid-pixel counts belong to the frames, not to any one tile: the first tile may reach only a few.
@@ -1217,7 +1231,7 @@ def main() -> None:
     if len(counts) < 2:
         raise ValueError('Need at least two full-scene frames')
     direct = None
-    if meshes and len(set(voxels)) > 1 and not a.simplify and not os.environ.get('TSDF_LEGACY_WRITE'):
+    if meshes and len(set(voxels)) > 1 and not args.simplify and not os.environ.get('TSDF_LEGACY_WRITE'):
         # Tiles on different grids share no vertices, so nothing is merged: write the joined arrays as they are
         # (float32 positions, 8-bit colour, area-weighted vertex normals as Open3D's compute_vertex_normals) instead of
         # converting 146M vertices to Open3D's float64 mesh and back (Barn: assembly 75 s, normals 6, write 24).
@@ -1245,8 +1259,8 @@ def main() -> None:
     else:
         with spinner('Extracting the TSDF surface'):
             blocks_used = int(volume.hashmap().size())
-            mesh = volume.extract_triangle_mesh(weight_threshold=a.min_views).to_legacy()
-        if a.simplify and len(mesh.triangles):
+            mesh = volume.extract_triangle_mesh(weight_threshold=args.min_views).to_legacy()
+        if args.simplify and len(mesh.triangles):
             from recon.surface.simplify import simplify_tile
 
             v, f, c, density = simplify_tile(
@@ -1269,7 +1283,7 @@ def main() -> None:
         step('normals')
         from recon.common.ply import write_ply
 
-        write_ply(a.output, direct[0], direct[2], normals, direct[1])
+        write_ply(args.output, direct[0], direct[2], normals, direct[1])
         vertex_total, face_total = len(direct[0]), len(direct[1])
         del direct, normals
         step('write')
@@ -1279,23 +1293,23 @@ def main() -> None:
         step('assemble')
         mesh.compute_vertex_normals()
         step('normals')
-        a.output.parent.mkdir(parents=True, exist_ok=True)
-        if not o3d.io.write_triangle_mesh(str(a.output), mesh):
-            raise OSError(a.output)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        if not o3d.io.write_triangle_mesh(str(args.output), mesh):
+            raise OSError(args.output)
         vertex_total, face_total = len(mesh.vertices), len(mesh.triangles)
         step('write')
-    if a.simplify:
-        np.save(a.output.with_suffix('.density.npy'), vertex_density(np.asarray(mesh.vertices), densities))
+    if args.simplify:
+        np.save(args.output.with_suffix('.density.npy'), vertex_density(np.asarray(mesh.vertices), densities))
     report = {
         'method': 'full-image sparse voxel-block TSDF',
         'frames': len(counts),
         'frames_without_depth': skipped,
         'valid_depth_pixels': sum(counts),
         'median_valid_pixels_per_frame': float(np.median(counts)),
-        'voxel_map_units': a.voxel,
-        'sdf_trunc_map_units': a.sdf_trunc,
+        'voxel_map_units': args.voxel,
+        'sdf_trunc_map_units': args.sdf_trunc,
         'tile_voxels_map_units': {'min': min(voxels), 'median': float(np.median(voxels)), 'max': max(voxels)}
-        if a.adaptive_voxel
+        if args.adaptive_voxel
         else None,
         'tile_list': [
             {
@@ -1305,21 +1319,21 @@ def main() -> None:
             }
             for b, v, t in zip(boxes, voxels, bands)
         ]
-        if a.adaptive_voxel
+        if args.adaptive_voxel
         else None,
-        'min_depth_map_units': a.min_depth,
-        'max_depth_map_units': a.max_depth,
+        'min_depth_map_units': args.min_depth,
+        'max_depth_map_units': args.max_depth,
         'block_count_capacity': block_count,
         'blocks_used': blocks_used,
         'tiles': len(boxes),
-        'device': a.device,
-        'discontinuity_tau_relative_per_pixel': a.discontinuity_tau,
+        'device': args.device,
+        'discontinuity_tau_relative_per_pixel': args.discontinuity_tau,
         'vertices': vertex_total,
         'faces': face_total,
-        'simplified': a.simplify,
+        'simplified': args.simplify,
         'step_seconds': seconds,
     }
-    a.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
+    args.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
     done(f"TSDF fusion: {report['frames']} frames, {report['faces']:,} faces")
 
 

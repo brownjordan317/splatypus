@@ -100,14 +100,14 @@ def landmarks(depths: dict, masks: dict, Ks: dict, extrinsics: dict, count: int 
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('sequence', type=Path, help='Prepared sequence with frames/ and masks/')
-    p.add_argument('--masks', type=Path, help='Mask folder (default: sequence/masks)')
-    p.add_argument('--output', type=Path, required=True, help='Run folder (poses/, depth/, work/, mesh/)')
-    p.add_argument('--max-frames', type=int, default=96, help='Frames in the single forward pass (24 GB GPU)')
-    p.add_argument('--normalize-depth', type=float, default=6.5)
-    p.add_argument('--checkpoint-dir', type=Path)
-    a = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sequence', type=Path, help='Prepared sequence with frames/ and masks/')
+    parser.add_argument('--masks', type=Path, help='Mask folder (default: sequence/masks)')
+    parser.add_argument('--output', type=Path, required=True, help='Run folder (poses/, depth/, work/, mesh/)')
+    parser.add_argument('--max-frames', type=int, default=96, help='Frames in the single forward pass (24 GB GPU)')
+    parser.add_argument('--normalize-depth', type=float, default=6.5)
+    parser.add_argument('--checkpoint-dir', type=Path)
+    a = parser.parse_args()
     warnings.filterwarnings('ignore', category=FutureWarning, module='vggt')
     from huggingface_hub import snapshot_download
     from vggt.models.vggt import VGGT

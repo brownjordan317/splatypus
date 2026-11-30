@@ -94,54 +94,54 @@ def mask_iou(left: np.ndarray, right: np.ndarray) -> float:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('frames', type=Path, help='Folder of NNNNNNNN.png frames')
-    p.add_argument('--output', type=Path, required=True, help='Folder for one binary mask per frame')
-    p.add_argument('--guide', type=Path, help='Supplied masks to complete (same file names)')
-    p.add_argument('--reference-masks', type=Path, help='Optional evaluation only')
-    p.add_argument('--threshold', type=float, default=0.5)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('frames', type=Path, help='Folder of NNNNNNNN.png frames')
+    parser.add_argument('--output', type=Path, required=True, help='Folder for one binary mask per frame')
+    parser.add_argument('--guide', type=Path, help='Supplied masks to complete (same file names)')
+    parser.add_argument('--reference-masks', type=Path, help='Optional evaluation only')
+    parser.add_argument('--threshold', type=float, default=0.5)
+    parser.add_argument(
         '--dilate',
         type=int,
         default=2,
         help='Grow each mask by this many pixels at a 960 px frame width, scaled to the real '
         'width; a mask slightly too tight is far more costly than one slightly too loose',
     )
-    p.add_argument('--revision', default=REVISION)
-    p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
-    a = p.parse_args()
-    frames = sorted(a.frames.glob('*.png'))
+    parser.add_argument('--revision', default=REVISION)
+    parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
+    args = parser.parse_args()
+    frames = sorted(args.frames.glob('*.png'))
     if not frames:
-        p.error(f'No PNG frames in {a.frames}')
-    model = load_model(a.device, a.revision)
-    a.output.mkdir(parents=True, exist_ok=True)
+        parser.error(f'No PNG frames in {args.frames}')
+    model = load_model(args.device, args.revision)
+    args.output.mkdir(parents=True, exist_ok=True)
     empty, scores = 0, []
     for path in bar(frames, desc='BiRefNet masks', unit='frame'):
         image = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
-        mask = foreground(model, image, a.threshold)
-        if a.guide is not None:
-            guide = cv2.imread(str(a.guide / path.name), cv2.IMREAD_GRAYSCALE)
+        mask = foreground(model, image, args.threshold)
+        if args.guide is not None:
+            guide = cv2.imread(str(args.guide / path.name), cv2.IMREAD_GRAYSCALE)
             if guide is None:
-                raise FileNotFoundError(a.guide / path.name)
+                raise FileNotFoundError(args.guide / path.name)
             mask = keep_guided(mask, guide > 127)
-        mask = widen(mask, a.dilate)
+        mask = widen(mask, args.dilate)
         empty += not mask.any()
-        cv2.imwrite(str(a.output / path.name), mask.astype(np.uint8) * 255)
-        if a.reference_masks is not None:
-            reference = cv2.imread(str(a.reference_masks / path.name), cv2.IMREAD_GRAYSCALE) > 127
+        cv2.imwrite(str(args.output / path.name), mask.astype(np.uint8) * 255)
+        if args.reference_masks is not None:
+            reference = cv2.imread(str(args.reference_masks / path.name), cv2.IMREAD_GRAYSCALE) > 127
             scores.append(mask_iou(mask, reference))
     report = {
         'model': MODEL,
-        'revision': a.revision,
+        'revision': args.revision,
         'frames': len(frames),
-        'guided': a.guide is not None,
+        'guided': args.guide is not None,
         'empty_masks': empty,
     }
     if scores:
         report['reference_iou'] = {'mean': float(np.mean(scores)), 'min': float(np.min(scores))}
-    (a.output.parent / f'{a.output.name}_birefnet.json').write_text(json.dumps(report, indent=2) + '\n')
+    (args.output.parent / f'{args.output.name}_birefnet.json').write_text(json.dumps(report, indent=2) + '\n')
     done(
-        f'BiRefNet: {len(frames)} masks in {a.output}'
+        f'BiRefNet: {len(frames)} masks in {args.output}'
         + (f', {empty} empty' if empty else '')
         + (f", reference IoU {report['reference_iou']['mean']:.3f}" if scores else '')
     )

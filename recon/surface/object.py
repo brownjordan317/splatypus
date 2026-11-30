@@ -123,17 +123,19 @@ def frame_votes_gpu(points, mask, depth, rotation, center, K, relative_tolerance
     center = torch.as_tensor(np.asarray(center, np.float64), device=device)
     camera = (points - center) @ rotation
     z = camera[:, 2]
-    zc = torch.clamp(z, min=1e-6)
-    u = (K[0, 0] * camera[:, 0] / zc + K[0, 2]).to(torch.float32)
-    v = (K[1, 1] * camera[:, 1] / zc + K[1, 2]).to(torch.float32)
+    safe_z = torch.clamp(z, min=1e-6)
+    u = (K[0, 0] * camera[:, 0] / safe_z + K[0, 2]).to(torch.float32)
+    v = (K[1, 1] * camera[:, 1] / safe_z + K[1, 2]).to(torch.float32)
     del camera
     inside = (z > 0.1) & (u >= 1) & (u < width - 2) & (v >= 1) & (v < height - 2)
     u, v, z = u[inside], v[inside], z[inside]
     x, y = torch.floor(u), torch.floor(v)
-    fa, fb = u - x, v - y  # exact in float32
+    frac_u, frac_v = u - x, v - y  # exact in float32
     x, y = x.to(torch.int64), y.to(torch.int64)
-    d = torch.as_tensor(depth, device=device)
-    sampled = _lerp_kernel()(d[y, x], d[y, x + 1], d[y + 1, x], d[y + 1, x + 1], fa, fb)
+    depth_gpu = torch.as_tensor(depth, device=device)
+    sampled = _lerp_kernel()(
+        depth_gpu[y, x], depth_gpu[y, x + 1], depth_gpu[y + 1, x], depth_gpu[y + 1, x + 1], frac_u, frac_v
+    )
     tolerance = torch.clamp(relative_tolerance * z, min=absolute_tolerance)
     seen = torch.isfinite(sampled) & (sampled > 0.1) & ((sampled.double() - z).abs() < tolerance)
     nearest_x, nearest_y = torch.round(u).to(torch.int64), torch.round(v).to(torch.int64)
@@ -432,74 +434,74 @@ def extract(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('scene_mesh', type=Path)
-    p.add_argument('--bounds-cloud', type=Path, required=True)
-    p.add_argument('--masks-dir', type=Path, required=True)
-    p.add_argument('--depth-dir', type=Path, required=True)
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--model', type=Path, required=True)
-    p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--min-views', type=int, default=2)
-    p.add_argument('--min-ratio', type=float, default=0.6)
-    p.add_argument('--relative-tolerance', type=float, default=0.06)
-    p.add_argument('--absolute-tolerance', type=float, default=0.12)
-    p.add_argument('--bounds-margin', type=float, default=0.4)
-    p.add_argument('--min-component-faces', type=int, default=300)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('scene_mesh', type=Path)
+    parser.add_argument('--bounds-cloud', type=Path, required=True)
+    parser.add_argument('--masks-dir', type=Path, required=True)
+    parser.add_argument('--depth-dir', type=Path, required=True)
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--min-views', type=int, default=2)
+    parser.add_argument('--min-ratio', type=float, default=0.6)
+    parser.add_argument('--relative-tolerance', type=float, default=0.06)
+    parser.add_argument('--absolute-tolerance', type=float, default=0.12)
+    parser.add_argument('--bounds-margin', type=float, default=0.4)
+    parser.add_argument('--min-component-faces', type=int, default=300)
+    parser.add_argument(
         '--min-component-support',
         type=float,
         default=0.25,
         help='Drop pieces masked in fewer views than this fraction of the largest piece (0: off)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--edge-band',
         type=float,
         default=0.0,
         help='Pixels either side of the mask edge where a face abstains from the vote (0: off)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--clear-share',
         type=float,
         default=0.0,
         help='With --edge-band: a face counts only its clear views if they are at least this share of its visible views',
     )
-    p.add_argument(
+    parser.add_argument(
         '--clear-min',
         type=int,
         default=3,
         help='With --edge-band: and at least this many clear views; otherwise every view votes',
     )
-    a = p.parse_args()
+    args = parser.parse_args()
     if (
-        a.edge_band < 0
-        or a.min_views < 1
-        or not 0 < a.min_ratio <= 1
-        or a.relative_tolerance <= 0
-        or a.absolute_tolerance <= 0
-        or a.bounds_margin < 0
-        or a.min_component_faces < 0
-        or not 0 <= a.min_component_support <= 1
+        args.edge_band < 0
+        or args.min_views < 1
+        or not 0 < args.min_ratio <= 1
+        or args.relative_tolerance <= 0
+        or args.absolute_tolerance <= 0
+        or args.bounds_margin < 0
+        or args.min_component_faces < 0
+        or not 0 <= args.min_component_support <= 1
     ):
-        p.error('Invalid vote, visibility, or bounds settings')
+        parser.error('Invalid vote, visibility, or bounds settings')
     report = extract(
-        a.scene_mesh,
-        a.bounds_cloud,
-        a.masks_dir,
-        a.depth_dir,
-        a.trajectory,
-        a.model,
-        a.output,
-        a.min_views,
-        a.min_ratio,
-        a.relative_tolerance,
-        a.absolute_tolerance,
-        a.bounds_margin,
-        a.min_component_faces,
-        a.min_component_support,
-        a.edge_band,
-        a.clear_share,
-        a.clear_min,
+        args.scene_mesh,
+        args.bounds_cloud,
+        args.masks_dir,
+        args.depth_dir,
+        args.trajectory,
+        args.model,
+        args.output,
+        args.min_views,
+        args.min_ratio,
+        args.relative_tolerance,
+        args.absolute_tolerance,
+        args.bounds_margin,
+        args.min_component_faces,
+        args.min_component_support,
+        args.edge_band,
+        args.clear_share,
+        args.clear_min,
     )
     done(f"Object extraction: {report['object_faces']:,} faces kept of {report['cropped_faces']:,}")
 

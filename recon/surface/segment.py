@@ -58,23 +58,25 @@ def cut(mesh, keep: np.ndarray, largest: bool = True):
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('sequence', type=Path, help='Prepared sequence (frames/) the Gaussians were fitted to')
-    p.add_argument('--model', type=Path, required=True, help='COLMAP text model (sparse_txt)')
-    p.add_argument('--gaussians', type=Path, required=True, help='gaussian_refine --export-gaussians PLY')
-    p.add_argument('--mesh', type=Path, required=True, help='The scene mesh to cut')
-    p.add_argument('--masks', type=Path, required=True, help='Object masks, <frame>.png')
-    p.add_argument('--output', type=Path, required=True)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sequence', type=Path, help='Prepared sequence (frames/) the Gaussians were fitted to')
+    parser.add_argument('--model', type=Path, required=True, help='COLMAP text model (sparse_txt)')
+    parser.add_argument('--gaussians', type=Path, required=True, help='gaussian_refine --export-gaussians PLY')
+    parser.add_argument('--mesh', type=Path, required=True, help='The scene mesh to cut')
+    parser.add_argument('--masks', type=Path, required=True, help='Object masks, <frame>.png')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument(
         '--bias',
         type=float,
         default=1.0,
         help='Background weight in the label solve; above 1 trades recall for precision',
     )
-    p.add_argument('--threshold', type=float, default=0.5, help='Vertex score kept as object')
-    p.add_argument('--neighbours', type=int, default=8, help='Gaussians averaged per vertex')
-    p.add_argument('--no-largest', dest='largest', action='store_false', help='Keep every piece, not only the largest')
-    a = p.parse_args()
+    parser.add_argument('--threshold', type=float, default=0.5, help='Vertex score kept as object')
+    parser.add_argument('--neighbours', type=int, default=8, help='Gaussians averaged per vertex')
+    parser.add_argument(
+        '--no-largest', dest='largest', action='store_false', help='Keep every piece, not only the largest'
+    )
+    args = parser.parse_args()
     import open3d as o3d
     import torch
     from recon.common.progress import done, spinner
@@ -82,31 +84,31 @@ def main() -> None:
 
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     with spinner('Loading the fit and the masks'):
-        views = Views(a.sequence, a.model, device, masks=a.masks)
-        gaussians = load_gaussians(a.gaussians, device)
+        views = Views(args.sequence, args.model, device, masks=args.masks)
+        gaussians = load_gaussians(args.gaussians, device)
     with spinner(f'Labelling {len(gaussians.means):,} Gaussians over {len(views.numbers)} views'):
-        foreground = solve_labels(gaussians, views, a.bias).cpu().numpy()
+        foreground = solve_labels(gaussians, views, args.bias).cpu().numpy()
         means = gaussians.means.detach().cpu().numpy()
-    mesh = o3d.io.read_triangle_mesh(str(a.mesh))
+    mesh = o3d.io.read_triangle_mesh(str(args.mesh))
     source_faces = len(mesh.triangles)
-    score = vertex_scores(np.asarray(mesh.vertices), means, foreground, a.neighbours)
-    mesh = cut(mesh, score >= a.threshold, a.largest)
-    a.output.parent.mkdir(parents=True, exist_ok=True)
-    o3d.io.write_triangle_mesh(str(a.output), mesh)
+    score = vertex_scores(np.asarray(mesh.vertices), means, foreground, args.neighbours)
+    mesh = cut(mesh, score >= args.threshold, args.largest)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    o3d.io.write_triangle_mesh(str(args.output), mesh)
     report = {
         'gaussians': int(len(foreground)),
         'foreground_gaussians_pct': float(foreground.mean() * 100),
         'source_faces': source_faces,
         'faces': len(mesh.triangles),
-        'bias': a.bias,
-        'threshold': a.threshold,
-        'neighbours': a.neighbours,
-        'largest': a.largest,
+        'bias': args.bias,
+        'threshold': args.threshold,
+        'neighbours': args.neighbours,
+        'largest': args.largest,
     }
-    a.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
+    args.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
     done(
         f'Segment: {len(mesh.triangles):,} of {source_faces:,} faces kept '
-        f'({report["foreground_gaussians_pct"]:.1f}% of Gaussians foreground) -> {a.output.name}'
+        f'({report["foreground_gaussians_pct"]:.1f}% of Gaussians foreground) -> {args.output.name}'
     )
 
 

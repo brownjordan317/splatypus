@@ -121,129 +121,131 @@ def surface_depth(scene, K, rotation, translation, size):
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('sequence', type=Path)
-    p.add_argument('--model', type=Path, required=True)
-    p.add_argument('--depth-dir', type=Path, required=True, help='Depth to fuse (object pixels are used)')
-    p.add_argument('--landmarks', type=Path, required=True, help='Object landmarks for the grid bounds')
-    p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--voxel', type=float, default=0.02)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sequence', type=Path)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--depth-dir', type=Path, required=True, help='Depth to fuse (object pixels are used)')
+    parser.add_argument('--landmarks', type=Path, required=True, help='Object landmarks for the grid bounds')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--voxel', type=float, default=0.02)
+    parser.add_argument(
         '--truncation',
         type=float,
         default=0.06,
         help='Narrower than the scene TSDF (0.12): the weights keep noise down, so the band can be tighter',
     )
-    p.add_argument('--margin', type=float, default=0.2, help='Grid margin around the landmarks (map units)')
-    p.add_argument(
+    parser.add_argument('--margin', type=float, default=0.2, help='Grid margin around the landmarks (map units)')
+    parser.add_argument(
         '--agreement',
         nargs=2,
         type=Path,
         metavar=('DEPTH_A', 'DEPTH_B'),
         help='Two independent depth models; weight pixels by their agreement',
     )
-    p.add_argument('--agreement-sigma', type=float, default=0.01, help='Relative depth difference scale')
-    p.add_argument('--angle-weight', action='store_true', help='Weight by viewing angle to the surface')
-    p.add_argument(
+    parser.add_argument('--agreement-sigma', type=float, default=0.01, help='Relative depth difference scale')
+    parser.add_argument('--angle-weight', action='store_true', help='Weight by viewing angle to the surface')
+    parser.add_argument(
         '--confirmed-dir', type=Path, help='<frame>_confirmed.npy masks (recon.depth.multiview.patchmatch --seed-dir)'
     )
-    p.add_argument('--unconfirmed-weight', type=float, default=0.2, help='Weight of pixels not confirmed')
-    p.add_argument(
+    parser.add_argument('--unconfirmed-weight', type=float, default=0.2, help='Weight of pixels not confirmed')
+    parser.add_argument(
         '--min-views',
         type=int,
         default=3,
         help='Frames that must observe a voxel for it to hold surface (unweighted, as in the '
         'scene TSDF), so low confidence changes the average but never deletes surface',
     )
-    p.add_argument(
+    parser.add_argument(
         '--weight-floor',
         type=float,
         default=0.05,
         help='Smallest pixel weight, so every observation still counts a little',
     )
-    p.add_argument(
+    parser.add_argument(
         '--dilate',
         type=int,
         default=-1,
         help='Use only object pixels, dilated by this many pixels; -1 (default) keeps the whole '
         'image so background depth carves free space around the object',
     )
-    p.add_argument(
+    parser.add_argument(
         '--robust-passes',
         type=int,
         default=2,
         help='2 or more: re-fuse, weighting each observation by its agreement with the '
         'previous pass (iteratively reweighted averaging)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--robust-scale', type=float, default=0.5, help='Disagreement scale for the robust passes, in truncation units'
     )
-    p.add_argument('--discontinuity-tau', type=float, default=0.03)
-    p.add_argument('--min-depth', type=float, default=0.5)
-    p.add_argument('--max-depth', type=float, default=30.0)
-    p.add_argument(
+    parser.add_argument('--discontinuity-tau', type=float, default=0.03)
+    parser.add_argument('--min-depth', type=float, default=0.5)
+    parser.add_argument('--max-depth', type=float, default=30.0)
+    parser.add_argument(
         '--fill-from', type=int, help='Frames numbered this and above only fill voxels no other frame observed'
     )
-    p.add_argument('--export-field', type=Path, help='Also write the fused field as .npz for recon.surface.watertight')
-    p.add_argument('--device', default='cuda')
-    a = p.parse_args()
-    device = a.device
-    intrinsics, _, frames = parse_model(a.model)
-    low, high = object_box(a.landmarks, a.margin)
-    shape = np.ceil((high - low) / a.voxel).astype(int) + 1
+    parser.add_argument(
+        '--export-field', type=Path, help='Also write the fused field as .npz for recon.surface.watertight'
+    )
+    parser.add_argument('--device', default='cuda')
+    args = parser.parse_args()
+    device = args.device
+    intrinsics, _, frames = parse_model(args.model)
+    low, high = object_box(args.landmarks, args.margin)
+    shape = np.ceil((high - low) / args.voxel).astype(int) + 1
     if np.prod(shape) > HULL_VOXELS:
         # Landmarks on the floor and few on a plain object blow the box up; take it from the masks instead.
-        hull = hull_box(a.sequence, intrinsics, frames, a.margin)
+        hull = hull_box(args.sequence, intrinsics, frames, args.margin)
         if hull is not None:
             low, high = np.maximum(low, hull[0]), np.minimum(high, hull[1])
-            shape = np.ceil((high - low) / a.voxel).astype(int) + 1
+            shape = np.ceil((high - low) / args.voxel).astype(int) + 1
             print(f'Landmark box over {HULL_VOXELS / 1e6:.0f} M voxels; bounded by the masks to {shape}')
     if np.prod(shape) > 400e6:
-        p.error(f'Grid {shape} too large; raise --voxel')
-    axes = [torch.arange(n, device=device, dtype=torch.float32) * a.voxel + float(o) for n, o in zip(shape, low)]
+        parser.error(f'Grid {shape} too large; raise --voxel')
+    axes = [torch.arange(n, device=device, dtype=torch.float32) * args.voxel + float(o) for n, o in zip(shape, low)]
     centres = torch.stack(torch.meshgrid(*axes, indexing='ij'), -1).reshape(-1, 3)
-    kernel = np.ones((2 * max(a.dilate, 0) + 1,) * 2, np.uint8)
+    kernel = np.ones((2 * max(args.dilate, 0) + 1,) * 2, np.uint8)
 
     def prepare(number, rotation, translation, behind):
         """One frame's filtered depth, pixel weights and colour - the same in every robust pass."""
-        path = a.depth_dir / f'{number:08d}_grounded.npy'
+        path = args.depth_dir / f'{number:08d}_grounded.npy'
         if not path.is_file():
             return None
         depth = np.load(path).astype(np.float32)
         # Same pixel filter as the scene TSDF: drop depth jumps (flying pixels) and out-of-range depth.
-        depth = np.where(depth_validity(depth, a.min_depth, a.max_depth, a.discontinuity_tau), depth, 0).astype(
-            np.float32
-        )
+        depth = np.where(
+            depth_validity(depth, args.min_depth, args.max_depth, args.discontinuity_tau), depth, 0
+        ).astype(np.float32)
         if behind is not None:
             # A fill pixel whose depth lies behind the real surface on its own ray looks through what
             # the photographs observed, so it contradicts them; it is dropped rather than averaged.
-            depth = np.where(depth > behind(number, rotation, translation, depth.shape) + a.truncation, 0, depth)
-        mask = cv2.imread(str(a.sequence / 'masks' / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127
-        if a.dilate >= 0:
+            depth = np.where(depth > behind(number, rotation, translation, depth.shape) + args.truncation, 0, depth)
+        mask = cv2.imread(str(args.sequence / 'masks' / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127
+        if args.dilate >= 0:
             depth = np.where(cv2.dilate(mask.astype(np.uint8), kernel) > 0, depth, 0)
         K = intrinsics[number]
         pixel_weight = (depth > 0).astype(np.float32)
-        if a.agreement:
+        if args.agreement:
             first, second = (
                 np.load(d / f'{number:08d}_grounded.npy') if (d / f'{number:08d}_grounded.npy').is_file() else None
-                for d in a.agreement
+                for d in args.agreement
             )
             if first is not None and second is not None:
                 both = (first > 0) & (second > 0)
                 relative = np.where(both, np.log(np.maximum(first, 1e-6) / np.maximum(second, 1e-6)), 1.0)
-                pixel_weight *= np.exp(-((relative / a.agreement_sigma) ** 2))
-        if a.confirmed_dir is not None:
-            confirmed = a.confirmed_dir / f'{number:08d}_confirmed.npy'
+                pixel_weight *= np.exp(-((relative / args.agreement_sigma) ** 2))
+        if args.confirmed_dir is not None:
+            confirmed = args.confirmed_dir / f'{number:08d}_confirmed.npy'
             if confirmed.is_file():
-                pixel_weight *= np.where(np.load(confirmed), 1.0, a.unconfirmed_weight).astype(np.float32)
-        if a.angle_weight:
+                pixel_weight *= np.where(np.load(confirmed), 1.0, args.unconfirmed_weight).astype(np.float32)
+        if args.angle_weight:
             normals = camera_normals(depth, K)
             height, width = depth.shape
             v, u = np.mgrid[:height, :width].astype(np.float32)
             rays = np.stack(((u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones_like(u)), -1)
             rays /= np.linalg.norm(rays, axis=-1, keepdims=True)
             pixel_weight *= np.clip(-(normals * rays).sum(-1), 0.1, 1)
-        image = cv2.cvtColor(cv2.imread(str(a.sequence / 'frames' / f'{number:08d}.png')), cv2.COLOR_BGR2RGB)
+        image = cv2.cvtColor(cv2.imread(str(args.sequence / 'frames' / f'{number:08d}.png')), cv2.COLOR_BGR2RGB)
         return depth, pixel_weight, image
 
     def fuse(selected, behind=None):
@@ -254,7 +256,7 @@ def main() -> None:
             for number, rotation, translation, _ in bar(selected, desc='Weighted TSDF (frames)', unit='frame')
         ]
         previous = None
-        for robust_pass in range(a.robust_passes):
+        for robust_pass in range(args.robust_passes):
             tsdf = torch.zeros(len(centres), device=device)
             weight = torch.zeros(len(centres), device=device)
             views = torch.zeros(len(centres), device=device, dtype=torch.int16)
@@ -277,14 +279,16 @@ def main() -> None:
                 index = torch.nonzero(inside).squeeze(1)
                 observed = D[v[index], u[index]]
                 sdf = observed - z[index]
-                keep = (observed > 0) & (sdf > -a.truncation)
+                keep = (observed > 0) & (sdf > -args.truncation)
                 index, sdf = index[keep], sdf[keep]
-                w = Wt[v[index], u[index]].clamp(min=a.weight_floor)
-                value = torch.clamp(sdf / a.truncation, max=1.0)
+                w = Wt[v[index], u[index]].clamp(min=args.weight_floor)
+                value = torch.clamp(sdf / args.truncation, max=1.0)
                 if previous is not None:
                     # Robust pass: observations far from the previous estimate count less, so a few
                     # off frames cannot pull a surface that accurate frames agree on.
-                    w = w * torch.exp(-(((value - previous[index]) / a.robust_scale) ** 2)).clamp(min=a.weight_floor)
+                    w = w * torch.exp(-(((value - previous[index]) / args.robust_scale) ** 2)).clamp(
+                        min=args.weight_floor
+                    )
                 total = weight[index] + w
                 tsdf[index] = torch.where(
                     total > 0, (tsdf[index] * weight[index] + value * w) / total.clamp(min=1e-9), tsdf[index]
@@ -298,21 +302,21 @@ def main() -> None:
                 weight[index] = total
                 views[index] += 1
                 used += 1
-            if robust_pass + 1 < a.robust_passes:
+            if robust_pass + 1 < args.robust_passes:
                 previous = tsdf.clone()
         return tsdf, weight, views, colour, used
 
-    if a.fill_from is None:
+    if args.fill_from is None:
         tsdf, weight, views, colour, used = fuse(frames)
         filled = 0
     else:
-        tsdf, weight, views, colour, used = fuse([f for f in frames if f[0] < a.fill_from])
-        scene = real_surface(tsdf, views, shape, low, a.voxel, a.min_views)
+        tsdf, weight, views, colour, used = fuse([f for f in frames if f[0] < args.fill_from])
+        scene = real_surface(tsdf, views, shape, low, args.voxel, args.min_views)
 
         def behind(number, rotation, translation, size):
             return surface_depth(scene, intrinsics[number], rotation, translation, size)
 
-        fill = fuse([f for f in frames if f[0] >= a.fill_from], behind)
+        fill = fuse([f for f in frames if f[0] >= args.fill_from], behind)
         unobserved = (views == 0) & (fill[2] > 0)
         tsdf, weight = torch.where(unobserved, fill[0], tsdf), torch.where(unobserved, fill[1], weight)
         views, colour = torch.where(unobserved, fill[2], views), torch.where(unobserved[:, None], fill[3], colour)
@@ -320,51 +324,51 @@ def main() -> None:
     from skimage.measure import marching_cubes
 
     volume = tsdf.reshape(*shape).cpu().numpy()
-    valid = (views.reshape(*shape) >= a.min_views).cpu().numpy()
+    valid = (views.reshape(*shape) >= args.min_views).cpu().numpy()
     vertices, faces, _, _ = marching_cubes(volume, level=0.0, mask=valid, allow_degenerate=False)
-    vertices = vertices * a.voxel + low
+    vertices = vertices * args.voxel + low
     grid = colour.reshape(*shape, 3).cpu().numpy()
-    nearest = np.clip(np.round((vertices - low) / a.voxel).astype(int), 0, shape - 1)
+    nearest = np.clip(np.round((vertices - low) / args.voxel).astype(int), 0, shape - 1)
     colours = grid[nearest[:, 0], nearest[:, 1], nearest[:, 2]]
     mesh = o3d.geometry.TriangleMesh(
         o3d.utility.Vector3dVector(vertices), o3d.utility.Vector3iVector(faces[:, ::-1].copy())
     )
     mesh.compute_vertex_normals()
-    write_ply(a.output, vertices, colours, np.asarray(mesh.vertex_normals), faces[:, ::-1])
+    write_ply(args.output, vertices, colours, np.asarray(mesh.vertex_normals), faces[:, ::-1])
     report = {
         'method': 'confidence-weighted dense object TSDF',
         'grid': shape.tolist(),
-        'voxel': a.voxel,
-        'truncation': a.truncation,
-        'agreement': bool(a.agreement),
-        'agreement_sigma': a.agreement_sigma,
-        'confirmed_dir': str(a.confirmed_dir) if a.confirmed_dir else None,
-        'unconfirmed_weight': a.unconfirmed_weight,
-        'angle_weight': a.angle_weight,
-        'min_views': a.min_views,
-        'weight_floor': a.weight_floor,
-        'robust_passes': a.robust_passes,
-        'robust_scale': a.robust_scale,
+        'voxel': args.voxel,
+        'truncation': args.truncation,
+        'agreement': bool(args.agreement),
+        'agreement_sigma': args.agreement_sigma,
+        'confirmed_dir': str(args.confirmed_dir) if args.confirmed_dir else None,
+        'unconfirmed_weight': args.unconfirmed_weight,
+        'angle_weight': args.angle_weight,
+        'min_views': args.min_views,
+        'weight_floor': args.weight_floor,
+        'robust_passes': args.robust_passes,
+        'robust_scale': args.robust_scale,
         'frames': used,
-        'fill_from': a.fill_from,
+        'fill_from': args.fill_from,
         'fill_voxels': filled,
         'faces': int(len(faces)),
     }
-    if a.export_field is not None:
+    if args.export_field is not None:
         # The same field this stage meshes, so a later stage can close it without re-integrating depth
         # (recon.surface.watertight); re-integrating with a plain average loses this stage's weighting.
-        a.export_field.parent.mkdir(parents=True, exist_ok=True)
+        args.export_field.parent.mkdir(parents=True, exist_ok=True)
         np.savez(
-            a.export_field,
+            args.export_field,
             tsdf=volume.astype(np.float32),
             views=views.reshape(*shape).cpu().numpy().astype(np.int16),
             colour=grid.astype(np.float32),
             low=low.astype(np.float64),
-            voxel=np.float64(a.voxel),
-            truncation=np.float64(a.truncation),
-            min_views=np.int32(a.min_views),
+            voxel=np.float64(args.voxel),
+            truncation=np.float64(args.truncation),
+            min_views=np.int32(args.min_views),
         )
-    a.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
+    args.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
     done(f"Weighted TSDF: {used} frames, grid {'x'.join(map(str, shape))}, {len(faces):,} faces")
 
 

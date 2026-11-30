@@ -53,13 +53,13 @@ def build(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--reference', type=Path, required=True, help='DTU reference/ folder')
-    p.add_argument('--pose-dir', type=Path, required=True)
-    p.add_argument('--output', type=Path, required=True)
-    a = p.parse_args()
-    with spinner(f'Poisson reference surface ({a.output.stem})'):
-        report = build(a.reference, a.pose_dir, a.output)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--reference', type=Path, required=True, help='DTU reference/ folder')
+    parser.add_argument('--pose-dir', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    with spinner(f'Poisson reference surface ({args.output.stem})'):
+        report = build(args.reference, args.pose_dir, args.output)
     done(
         f"Reference surface: {report['faces']:,} faces, "
         f"{report['surface_to_scan_median_mm']:.2f} mm median from the scan"

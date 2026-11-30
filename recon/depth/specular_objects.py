@@ -46,30 +46,30 @@ def hull_mask(points_xy: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--detect-dir', type=Path, required=True)
-    p.add_argument('--model', type=Path, required=True)
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--depth-dir', type=Path, required=True)
-    p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--voxel-px', type=float, default=8.0, help='Rim patch size in pixels at the median depth')
-    a = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--detect-dir', type=Path, required=True)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--depth-dir', type=Path, required=True)
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--voxel-px', type=float, default=8.0, help='Rim patch size in pixels at the median depth')
+    args = parser.parse_args()
     from scipy import sparse
     from recon.depth.consensus import scaled_keys
 
     t0 = time.time()
-    poses, K = load_poses(a.trajectory), frame_intrinsics(a.model)
+    poses, K = load_poses(args.trajectory), frame_intrinsics(args.model)
     frames = sorted(
         f
         for f in poses
-        if (a.detect_dir / f'{f:08d}_detect.npz').is_file() and (a.depth_dir / f'{f:08d}_grounded.npy').is_file()
+        if (args.detect_dir / f'{f:08d}_detect.npz').is_file() and (args.depth_dir / f'{f:08d}_grounded.npy').is_file()
     )
-    depth = {f: np.load(a.depth_dir / f'{f:08d}_grounded.npy').astype(np.float32) for f in frames}
+    depth = {f: np.load(args.depth_dir / f'{f:08d}_grounded.npy').astype(np.float32) for f in frames}
     H, W = depth[frames[0]].shape
     v, u = np.mgrid[:H, :W].astype(np.float32)
     focal = float(np.median([K[f][0, 0] for f in frames]))
     median_depth = float(np.median([np.median(depth[f][depth[f] > 0]) for f in frames[::8]]))
-    voxel = a.voxel_px * median_depth / focal
+    voxel = args.voxel_px * median_depth / focal
     origin = np.min([c for _, c in poses.values()], 0) - 4096 * voxel
 
     def world(f, rows, cols):
@@ -79,7 +79,7 @@ def main() -> None:
     # 1. every candidate's rim in 3D
     candidates = []  # (frame, index in its file, phrase, score, rim points)
     for f in bar(frames, desc='Candidate rims', unit='frame'):
-        d = np.load(a.detect_dir / f'{f:08d}_detect.npz')
+        d = np.load(args.detect_dir / f'{f:08d}_detect.npz')
         for i, (m, ph, s) in enumerate(zip(d['masks'], d['phrases'], d['scores'])):
             if m.mean() > 0.5:  # most of the photo: not an object
                 continue
@@ -175,7 +175,7 @@ def main() -> None:
         )
         for f, x, y, nearest in sees:
             if f in detected:
-                d = np.load(a.detect_dir / f'{f:08d}_detect.npz')['masks']
+                d = np.load(args.detect_dir / f'{f:08d}_detect.npz')['masks']
                 m = np.zeros((H, W), bool)
                 for j in detected[f]:
                     m |= d[candidates[j][1]]
@@ -191,10 +191,10 @@ def main() -> None:
                 out[f][0].append(m)
                 out[f][1].append(oid)
                 out[f][2].append(filled)
-    a.output_dir.mkdir(parents=True, exist_ok=True)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     for f, (ms, ids, filled) in out.items():
         np.savez_compressed(
-            a.output_dir / f'{f:08d}_objects.npz',
+            args.output_dir / f'{f:08d}_objects.npz',
             masks=np.array(ms, bool).reshape(-1, H, W),
             ids=np.array(ids, int),
             filled=np.array(filled, bool),
@@ -207,7 +207,7 @@ def main() -> None:
         'seconds': {'link': t_link, 'total': time.time() - t0},
         'objects': kept,
     }
-    (a.output_dir / 'objects.json').write_text(json.dumps(report, indent=1) + '\n')
+    (args.output_dir / 'objects.json').write_text(json.dumps(report, indent=1) + '\n')
     done(
         f"{len(candidates):,} candidates -> {len(objects):,} linked -> {len(kept)} kept across views "
         f"({sum(o['filled_in'] for o in kept)} masks filled in from neighbours); {time.time() - t0:.0f} s"

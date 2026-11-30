@@ -162,41 +162,43 @@ def evaluate(mesh: Path, trajectory: Path, scene_dir: Path, scene: str) -> dict:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mesh', type=Path, nargs='?', help='Omit with --print-bounds')
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('mesh', type=Path, nargs='?', help='Omit with --print-bounds')
+    parser.add_argument(
         '--print-scale',
         action='store_true',
         help='Metres per map unit from the trajectory alignment, to set a voxel from the scene tau',
     )
-    p.add_argument(
+    parser.add_argument(
         '--print-bounds',
         action='store_true',
         help="The crop volume as a box in our map frame, for recon.surface.tsdf --bounds",
     )
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument(
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument(
         '--scene-dir', type=Path, required=True, help='Folder with <scene>.ply, .json, _trans.txt, _COLMAP_SfM.log'
     )
-    p.add_argument('--scene', choices=TAU, help='Default: the scene folder name')
-    p.add_argument('--output', type=Path, help='Required without --print-bounds')
-    a = p.parse_args()
-    scene = a.scene or a.scene_dir.name
-    if a.print_scale:
-        ours = {frame: center for frame, (_, center) in load_poses(a.trajectory).items()}
+    parser.add_argument('--scene', choices=TAU, help='Default: the scene folder name')
+    parser.add_argument('--output', type=Path, help='Required without --print-bounds')
+    args = parser.parse_args()
+    scene = args.scene or args.scene_dir.name
+    if args.print_scale:
+        ours = {frame: center for frame, (_, center) in load_poses(args.trajectory).items()}
         transform, _ = trajectory_alignment(
-            ours, read_log(a.scene_dir / f'{scene}_COLMAP_SfM.log'), np.loadtxt(a.scene_dir / f'{scene}_trans.txt')
+            ours,
+            read_log(args.scene_dir / f'{scene}_COLMAP_SfM.log'),
+            np.loadtxt(args.scene_dir / f'{scene}_trans.txt'),
         )
         print(f'{float(np.linalg.norm(transform[:3, :3], axis=1).mean()):.6f} {TAU[scene]:.6f}')
         return
-    if a.print_bounds:
-        print(' '.join(f'{value:.6f}' for value in crop_bounds(a.trajectory, a.scene_dir, scene).ravel()))
+    if args.print_bounds:
+        print(' '.join(f'{value:.6f}' for value in crop_bounds(args.trajectory, args.scene_dir, scene).ravel()))
         return
-    if a.mesh is None or a.output is None:
-        p.error('a mesh and --output are required without --print-bounds')
-    report = evaluate(a.mesh, a.trajectory, a.scene_dir, a.scene or a.scene_dir.name)
-    a.output.parent.mkdir(parents=True, exist_ok=True)
-    a.output.write_text(json.dumps(report, indent=2) + '\n')
+    if args.mesh is None or args.output is None:
+        parser.error('a mesh and --output are required without --print-bounds')
+    report = evaluate(args.mesh, args.trajectory, args.scene_dir, args.scene or args.scene_dir.name)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({k: v for k, v in report.items() if k != 'transform'}, indent=2))
 
 

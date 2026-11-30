@@ -92,16 +92,16 @@ def evaluate(trajectory: Path, pose_dir: Path) -> dict:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('trajectory', type=Path)
-    p.add_argument('pose_dir', type=Path)
-    p.add_argument('--output', type=Path)
-    a = p.parse_args()
-    report = evaluate(a.trajectory, a.pose_dir)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('trajectory', type=Path)
+    parser.add_argument('pose_dir', type=Path)
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    report = evaluate(args.trajectory, args.pose_dir)
     text = json.dumps(report, indent=2) + '\n'
-    if a.output:
-        a.output.parent.mkdir(parents=True, exist_ok=True)
-        a.output.write_text(text)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(text)
     print(text, end='')
 
 

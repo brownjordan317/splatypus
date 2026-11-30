@@ -95,9 +95,9 @@ def release() -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('files', type=Path, nargs='*', help='JSON lists of {"stage", "argv"}')
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('files', type=Path, nargs='*', help='JSON lists of {"stage", "argv"}')
+    parser.add_argument(
         '--job',
         nargs=2,
         action='append',
@@ -105,10 +105,10 @@ def main() -> None:
         metavar=('STAGE', 'ARGS'),
         help="One job: the stage and its command line as one string",
     )
-    p.add_argument('--print', action='store_true', help='Print the jobs as JSON and exit')
-    p.add_argument('--skip-done', action='store_true', help="Skip jobs whose stage summary already exists")
-    p.add_argument('--report', type=Path, help='Write the batch timings here')
-    a = p.parse_args()
+    parser.add_argument('--print', action='store_true', help='Print the jobs as JSON and exit')
+    parser.add_argument('--skip-done', action='store_true', help="Skip jobs whose stage summary already exists")
+    parser.add_argument('--report', type=Path, help='Write the batch timings here')
+    a = parser.parse_args()
     jobs = [job for path in a.files for job in json.loads(path.read_text())]
     jobs += [{'stage': stage, 'argv': shlex.split(args)} for stage, args in a.job]
     if a.print:

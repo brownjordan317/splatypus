@@ -74,47 +74,47 @@ def centre_scale(ours: np.ndarray, theirs: np.ndarray) -> tuple[float, float]:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('images', type=Path, help='Full-resolution photos (<frame>.png)')
-    p.add_argument('--trajectory', type=Path, required=True, help='Our cameras (trajectory.csv)')
-    p.add_argument('--frames', type=Path, required=True, help='Working frames: the grid the depth is written on')
-    p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('images', type=Path, help='Full-resolution photos (<frame>.png)')
+    parser.add_argument('--trajectory', type=Path, required=True, help='Our cameras (trajectory.csv)')
+    parser.add_argument('--frames', type=Path, required=True, help='Working frames: the grid the depth is written on')
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument(
         '--per-pass',
         type=int,
         default=84,
         help='Most frames in one forward pass (84 fit a 24 GB card at Truck\'s frame size)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--order',
         choices=('interleaved', 'consecutive', 'reversed'),
         default='interleaved',
         help='How frames are grouped into passes; a frame in several passes keeps the median of its depths',
     )
-    p.add_argument('--checkpoint', default='yyfz233/Pi3X')
-    a = p.parse_args()
+    parser.add_argument('--checkpoint', default='yyfz233/Pi3X')
+    args = parser.parse_args()
     sys.path.insert(0, str(PI3))
     from pi3.models.pi3x import Pi3X
 
-    ours = load_poses(a.trajectory)
+    ours = load_poses(args.trajectory)
     paths = sorted(
-        x for x in a.images.iterdir() if x.suffix.lower() in ('.png', '.jpg', '.jpeg') and int(x.stem) in ours
+        x for x in args.images.iterdir() if x.suffix.lower() in ('.png', '.jpg', '.jpeg') and int(x.stem) in ours
     )
     if not paths:
-        p.error(f'No photos of registered frames in {a.images}')
-    height, width = cv2.imread(str(next(iter(sorted(a.frames.glob('*.png')))))).shape[:2]
+        parser.error(f'No photos of registered frames in {args.images}')
+    height, width = cv2.imread(str(next(iter(sorted(args.frames.glob('*.png')))))).shape[:2]
     source_h, source_w = cv2.imread(str(paths[0])).shape[:2]
     grid_w, grid_h = model_grid(source_w, source_h)
-    network = Pi3X.from_pretrained(a.checkpoint).eval()
+    network = Pi3X.from_pretrained(args.checkpoint).eval()
     network.disable_multimodal()
     network = network.cuda()
     # The camera head's SVD creates cuSOLVER's handle on first use, after a pass has filled the card; on 2026-11-25 (Truck,
     # make construct) that creation failed (CUSOLVER_STATUS_INTERNAL_ERROR). A tiny SVD now creates it while memory is free;
     # the handle is reused, so the outputs are unchanged.
     torch.linalg.svd(torch.eye(3, device='cuda')[None])
-    a.output_dir.mkdir(parents=True, exist_ok=True)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     report, stacks = [], {}
-    for indices in ordered_groups(len(paths), a.per_pass, a.order):
+    for indices in ordered_groups(len(paths), args.per_pass, args.order):
         chosen = [paths[i] for i in indices]
         images = np.stack(
             [
@@ -147,11 +147,13 @@ def main() -> None:
         )
     for frame, zs in stacks.items():
         np.save(
-            a.output_dir / f'{frame:08d}_grounded.npy',
+            args.output_dir / f'{frame:08d}_grounded.npy',
             np.median(np.stack(zs), 0).astype(np.float32) if len(zs) > 1 else zs[0],
         )
-    (a.output_dir / 'candidate.json').write_text(json.dumps({'order': a.order, 'passes': report}, indent=2) + '\n')
-    done(f'π³X depth for {len(paths)} frames in {len(report)} pass(es) -> {a.output_dir}')
+    (args.output_dir / 'candidate.json').write_text(
+        json.dumps({'order': args.order, 'passes': report}, indent=2) + '\n'
+    )
+    done(f'π³X depth for {len(paths)} frames in {len(report)} pass(es) -> {args.output_dir}')
 
 
 if __name__ == '__main__':

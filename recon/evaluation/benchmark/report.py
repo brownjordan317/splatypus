@@ -336,9 +336,9 @@ def ablation_section() -> list[str]:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--output', type=Path, default=Path('docs/REPORT.md'))
-    a = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--output', type=Path, default=Path('docs/REPORT.md'))
+    args = parser.parse_args()
     lines = [
         '# Results report',
         '',
@@ -357,8 +357,8 @@ def main() -> None:
         mobilebrick_section() + dtu_section() + tnt_section() + latency_section() + pose_section() + ablation_section()
     )
     lines += [SOURCES, '']
-    a.output.write_text('\n'.join(lines))
-    print(f'Wrote {a.output}')
+    args.output.write_text('\n'.join(lines))
+    print(f'Wrote {args.output}')
 
 
 if __name__ == '__main__':

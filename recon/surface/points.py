@@ -91,61 +91,73 @@ def frame_points(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('sequence', type=Path)
-    p.add_argument('--model', type=Path, required=True)
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--depth-dir', type=Path, required=True, help='Consistency-filtered depth that is back-projected')
-    p.add_argument('--vote-depth-dir', type=Path, required=True, help='Unfiltered depth used for mask-vote visibility')
-    p.add_argument('--masks-dir', type=Path, required=True)
-    p.add_argument('--bounds-cloud', type=Path, required=True)
-    p.add_argument('--scene-output', type=Path, required=True)
-    p.add_argument('--object-output', type=Path, required=True)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sequence', type=Path)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument(
+        '--depth-dir', type=Path, required=True, help='Consistency-filtered depth that is back-projected'
+    )
+    parser.add_argument(
+        '--vote-depth-dir', type=Path, required=True, help='Unfiltered depth used for mask-vote visibility'
+    )
+    parser.add_argument('--masks-dir', type=Path, required=True)
+    parser.add_argument('--bounds-cloud', type=Path, required=True)
+    parser.add_argument('--scene-output', type=Path, required=True)
+    parser.add_argument('--object-output', type=Path, required=True)
+    parser.add_argument(
         '--resolution',
         type=int,
         default=500,
         help='Object point spacing is the object diagonal divided by this, so '
         'clouds have similar point counts whatever the map scale',
     )
-    p.add_argument(
+    parser.add_argument(
         '--scene-factor', type=float, default=4.0, help='Scene point spacing as a multiple of the object spacing'
     )
-    p.add_argument('--min-views', type=int, default=3, help='Other views that must see each point at the same depth')
-    p.add_argument('--reference-views', type=int, default=24)
-    p.add_argument('--tolerance', type=float, default=0.01, help='Relative depth difference counted as agreement')
-    p.add_argument('--min-ratio', type=float, default=0.8, help='Object mask-vote ratio')
-    p.add_argument('--discontinuity-tau', type=float, default=0.03)
-    p.add_argument('--min-depth', type=float, default=0.5)
-    p.add_argument('--max-depth', type=float, default=30.0)
-    p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
-    a = p.parse_args()
-    if a.resolution < 1 or a.scene_factor < 1 or a.min_views < 1 or not 0 < a.tolerance < 1 or not 0 < a.min_ratio <= 1:
-        p.error('Invalid voxel, view, tolerance, or ratio settings')
-    device = a.device
-    box = object_bounds(a.bounds_cloud, 0.0)
-    a.voxel = float(np.linalg.norm(box.get_extent())) / a.resolution
-    a.scene_voxel = a.voxel * a.scene_factor
-    poses_np = load_poses(a.trajectory)
-    intrinsics_np = frame_intrinsics(a.model)
-    frames = [frame for frame in sorted(poses_np) if (a.depth_dir / f'{frame:08d}_grounded.npy').is_file()]
+    parser.add_argument(
+        '--min-views', type=int, default=3, help='Other views that must see each point at the same depth'
+    )
+    parser.add_argument('--reference-views', type=int, default=24)
+    parser.add_argument('--tolerance', type=float, default=0.01, help='Relative depth difference counted as agreement')
+    parser.add_argument('--min-ratio', type=float, default=0.8, help='Object mask-vote ratio')
+    parser.add_argument('--discontinuity-tau', type=float, default=0.03)
+    parser.add_argument('--min-depth', type=float, default=0.5)
+    parser.add_argument('--max-depth', type=float, default=30.0)
+    parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
+    args = parser.parse_args()
+    if (
+        args.resolution < 1
+        or args.scene_factor < 1
+        or args.min_views < 1
+        or not 0 < args.tolerance < 1
+        or not 0 < args.min_ratio <= 1
+    ):
+        parser.error('Invalid voxel, view, tolerance, or ratio settings')
+    device = args.device
+    box = object_bounds(args.bounds_cloud, 0.0)
+    args.voxel = float(np.linalg.norm(box.get_extent())) / args.resolution
+    args.scene_voxel = args.voxel * args.scene_factor
+    poses_np = load_poses(args.trajectory)
+    intrinsics_np = frame_intrinsics(args.model)
+    frames = [frame for frame in sorted(poses_np) if (args.depth_dir / f'{frame:08d}_grounded.npy').is_file()]
     if len(frames) < 2:
-        p.error('Need at least two registered frames with depth')
+        parser.error('Need at least two registered frames with depth')
     as_tensor = lambda value: torch.as_tensor(value, dtype=torch.float32, device=device)
     depths = {}
     for frame in bar(frames, desc='Loading depth', unit='frame'):
-        depth = np.load(a.depth_dir / f'{frame:08d}_grounded.npy', allow_pickle=False)
+        depth = np.load(args.depth_dir / f'{frame:08d}_grounded.npy', allow_pickle=False)
         depth = depth.astype('float32')
-        valid = depth_validity(depth, a.min_depth, a.max_depth, a.discontinuity_tau)
+        valid = depth_validity(depth, args.min_depth, args.max_depth, args.discontinuity_tau)
         depths[frame] = as_tensor(np.where(valid, depth, 0))
     intrinsics = {frame: as_tensor(intrinsics_np[frame]) for frame in frames}
     poses = {frame: (as_tensor(poses_np[frame][0]), as_tensor(poses_np[frame][1])) for frame in frames}
-    count = min(a.reference_views, len(frames))
+    count = min(args.reference_views, len(frames))
     references = [frames[index] for index in np.unique(np.linspace(0, len(frames) - 1, count).round().astype(int))]
     point_chunks, attribute_chunks = [], []
     with torch.inference_mode():
         for frame in bar(frames, desc='Point cloud', unit='frame'):
-            image = cv2.imread(str(a.sequence / 'frames' / f'{frame:08d}.png'), cv2.IMREAD_COLOR)
+            image = cv2.imread(str(args.sequence / 'frames' / f'{frame:08d}.png'), cv2.IMREAD_COLOR)
             if image is None or image.shape[:2] != depths[frame].shape:
                 raise ValueError(f'Frame/depth mismatch {frame}')
             color = as_tensor(cv2.cvtColor(image, cv2.COLOR_BGR2RGB) / 255.0)
@@ -161,13 +173,13 @@ def main() -> None:
                 intrinsics,
                 poses,
                 references,
-                a.min_views,
-                a.tolerance,
-                a.voxel,
+                args.min_views,
+                args.tolerance,
+                args.voxel,
             )
             point_chunks.append(points)
             attribute_chunks.append(attributes)
-        points, attributes = voxel_average(torch.cat(point_chunks), torch.cat(attribute_chunks), a.voxel)
+        points, attributes = voxel_average(torch.cat(point_chunks), torch.cat(attribute_chunks), args.voxel)
     del depths
     cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points.cpu().double().numpy()))
     attributes = attributes.cpu().double().numpy()
@@ -177,43 +189,43 @@ def main() -> None:
     with spinner('Removing isolated points'):
         cloud, _ = cloud.remove_statistical_outlier(nb_neighbors=20, std_ratio=2.0)
     cloud.normalize_normals()
-    scene = cloud.voxel_down_sample(a.scene_voxel)
+    scene = cloud.voxel_down_sample(args.scene_voxel)
     scene.normalize_normals()
-    write_ply(a.scene_output, np.asarray(scene.points), np.asarray(scene.colors), np.asarray(scene.normals))
+    write_ply(args.scene_output, np.asarray(scene.points), np.asarray(scene.colors), np.asarray(scene.normals))
 
-    box = object_bounds(a.bounds_cloud, 0.4)  # same crop margin as the object mesh
+    box = object_bounds(args.bounds_cloud, 0.4)  # same crop margin as the object mesh
     inside = np.asarray(box.get_point_indices_within_bounding_box(cloud.points), dtype=int)
     candidates = cloud.select_by_index(inside)
     positives, visible = visible_mask_votes(
         np.asarray(candidates.points),
-        a.masks_dir,
-        a.vote_depth_dir,
+        args.masks_dir,
+        args.vote_depth_dir,
         poses_np,
         intrinsics_np,
         relative_tolerance=0.06,
         absolute_tolerance=0.12,
     )
     ratio = positives / np.maximum(visible, 1)
-    selected = np.flatnonzero((positives >= 2) & (ratio >= a.min_ratio))
+    selected = np.flatnonzero((positives >= 2) & (ratio >= args.min_ratio))
     if not len(selected):
         raise ValueError('No points received enough object-mask votes')
     obj = candidates.select_by_index(selected)
     obj, _ = obj.remove_statistical_outlier(nb_neighbors=20, std_ratio=2.0)
-    write_ply(a.object_output, np.asarray(obj.points), np.asarray(obj.colors), np.asarray(obj.normals))
+    write_ply(args.object_output, np.asarray(obj.points), np.asarray(obj.colors), np.asarray(obj.normals))
     report = {
         'method': 'multi-view-supported depth back-projection, voxel averaged',
         'frames': len(frames),
         'reference_views': len(references),
-        'object_voxel': a.voxel,
-        'min_views': a.min_views,
-        'tolerance': a.tolerance,
+        'object_voxel': args.voxel,
+        'min_views': args.min_views,
+        'tolerance': args.tolerance,
         'fused_points': fused,
-        'scene_voxel': a.scene_voxel,
+        'scene_voxel': args.scene_voxel,
         'scene_points': len(scene.points),
         'object_points': len(obj.points),
-        'object_min_ratio': a.min_ratio,
+        'object_min_ratio': args.min_ratio,
     }
-    a.scene_output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
+    args.scene_output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
     done(f'Point clouds: scene {len(scene.points):,} points, object {len(obj.points):,} points')
 
 

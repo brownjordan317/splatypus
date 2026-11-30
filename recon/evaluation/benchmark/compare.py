@@ -98,28 +98,28 @@ def arm_table(reference: dict, arms: dict[str, dict], metrics: list) -> list[str
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--dataset', choices=METRICS, required=True)
-    p.add_argument('--runs', type=Path, nargs='+', required=True, help='Repeated runs of the default')
-    p.add_argument('--arm', action='append', default=[], help='name=sweep folder (one change each)')
-    p.add_argument('--output', type=Path)
-    a = p.parse_args()
-    metrics = METRICS[a.dataset]
-    runs = [load(path, metrics) for path in a.runs]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--dataset', choices=METRICS, required=True)
+    parser.add_argument('--runs', type=Path, nargs='+', required=True, help='Repeated runs of the default')
+    parser.add_argument('--arm', action='append', default=[], help='name=sweep folder (one change each)')
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    metrics = METRICS[args.dataset]
+    runs = [load(path, metrics) for path in args.runs]
     arms = {}
-    for item in a.arm:
+    for item in args.arm:
         name, _, path = item.partition('=')
         arms[name] = load(Path(path), metrics)
     lines = spread_table(runs, metrics)
     if arms:
         lines += [
             '',
-            f'Each change against default run 1 ({a.runs[0]}): mean (difference; scenes better/worse; Wilcoxon p).',
+            f'Each change against default run 1 ({args.runs[0]}): mean (difference; scenes better/worse; Wilcoxon p).',
             '',
         ] + arm_table(runs[0], arms, metrics)
     text = '\n'.join(lines) + '\n'
-    if a.output:
-        a.output.write_text(text)
+    if args.output:
+        args.output.write_text(text)
     print(text, end='')
 
 

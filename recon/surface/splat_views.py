@@ -75,46 +75,46 @@ def look_at(eye: np.ndarray, target: np.ndarray) -> np.ndarray:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('gaussians', type=Path, help='3DGS-layout PLY (gaussian_refine --export-gaussians)')
-    p.add_argument('--mesh', type=Path, required=True, help='Mesh to be textured; sets the framing')
-    p.add_argument('--output', type=Path, required=True, help='Folder for frames/, sparse_txt/ and trajectory.csv')
-    p.add_argument('--trajectory', type=Path, help='Real cameras, to aim extra views at what they miss')
-    p.add_argument('--even', type=int, default=32, help='Evenly spread virtual views')
-    p.add_argument('--targeted', type=int, default=12, help='Extra views aimed at the worst-covered normals')
-    p.add_argument('--size', type=int, default=1600, help='Rendered image size (square)')
-    p.add_argument('--margin', type=float, default=1.25, help='Framing: object radius x this fits the image')
-    p.add_argument('--sh-degree', type=int, default=3)
-    p.add_argument('--device', default='cuda')
-    a = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('gaussians', type=Path, help='3DGS-layout PLY (gaussian_refine --export-gaussians)')
+    parser.add_argument('--mesh', type=Path, required=True, help='Mesh to be textured; sets the framing')
+    parser.add_argument('--output', type=Path, required=True, help='Folder for frames/, sparse_txt/ and trajectory.csv')
+    parser.add_argument('--trajectory', type=Path, help='Real cameras, to aim extra views at what they miss')
+    parser.add_argument('--even', type=int, default=32, help='Evenly spread virtual views')
+    parser.add_argument('--targeted', type=int, default=12, help='Extra views aimed at the worst-covered normals')
+    parser.add_argument('--size', type=int, default=1600, help='Rendered image size (square)')
+    parser.add_argument('--margin', type=float, default=1.25, help='Framing: object radius x this fits the image')
+    parser.add_argument('--sh-degree', type=int, default=3)
+    parser.add_argument('--device', default='cuda')
+    args = parser.parse_args()
     from gsplat import rasterization
     from recon.depth.gaussian_refine import load_gaussians
 
-    mesh = o3d.io.read_triangle_mesh(str(a.mesh))
+    mesh = o3d.io.read_triangle_mesh(str(args.mesh))
     vertices = np.asarray(mesh.vertices)
     centre = (vertices.min(0) + vertices.max(0)) / 2
     radius = float(np.linalg.norm(vertices - centre, axis=1).max())
-    directions = fibonacci_directions(a.even)
-    if a.trajectory is not None and a.targeted > 0:
+    directions = fibonacci_directions(args.even)
+    if args.trajectory is not None and args.targeted > 0:
         from recon.common.trajectory import load_poses
 
         poses = []
-        for rotation, position in load_poses(a.trajectory).values():
+        for rotation, position in load_poses(args.trajectory).values():
             pose = np.eye(4)
             pose[:3, :3], pose[:3, 3] = rotation, position
             poses.append(pose)
-        extra = worst_covered_directions(mesh, poses, a.targeted)
+        extra = worst_covered_directions(mesh, poses, args.targeted)
         if len(extra):
             directions = np.concatenate([directions, extra])
-    gaussians = load_gaussians(a.gaussians, a.device)
-    gaussians.sh_degree = a.sh_degree
+    gaussians = load_gaussians(args.gaussians, args.device)
+    gaussians.sh_degree = args.sh_degree
     # One focal for all virtual views: the object's bounding sphere fills the frame.
     # Cameras sit at 2.2 x radius, so the object's radius projects to focal / 2.2 pixels; that must fit
     # half the image with the margin to spare.
     distance = 2.2 * radius
-    focal = a.size * (distance / radius) / 2 / a.margin
-    K = np.array([[focal, 0, a.size / 2 - 0.5], [0, focal, a.size / 2 - 0.5], [0, 0, 1.0]])
-    frames = a.output / 'frames'
+    focal = args.size * (distance / radius) / 2 / args.margin
+    K = np.array([[focal, 0, args.size / 2 - 0.5], [0, focal, args.size / 2 - 0.5], [0, 0, 1.0]])
+    frames = args.output / 'frames'
     frames.mkdir(parents=True, exist_ok=True)
     lines, camera_lines, camera_poses = [], [], []
     for index, direction in enumerate(directions):
@@ -133,11 +133,11 @@ def main() -> None:
                 torch.exp(gaussians.scales),
                 torch.sigmoid(gaussians.opacities),
                 colours,
-                torch.tensor(viewmat, dtype=torch.float32, device=a.device)[None],
-                torch.tensor(K, dtype=torch.float32, device=a.device)[None],
-                a.size,
-                a.size,
-                sh_degree=a.sh_degree,
+                torch.tensor(viewmat, dtype=torch.float32, device=args.device)[None],
+                torch.tensor(K, dtype=torch.float32, device=args.device)[None],
+                args.size,
+                args.size,
+                sh_degree=args.sh_degree,
                 render_mode='RGB',
                 packed=False,
             )
@@ -153,10 +153,10 @@ def main() -> None:
             '0.0 0.0 -1',
         ]
         camera_lines.append(
-            f'{index + 1} PINHOLE {a.size} {a.size} {focal:.9f} {focal:.9f} '
-            f'{a.size / 2 - 0.5:.9f} {a.size / 2 - 0.5:.9f}'
+            f'{index + 1} PINHOLE {args.size} {args.size} {focal:.9f} {focal:.9f} '
+            f'{args.size / 2 - 0.5:.9f} {args.size / 2 - 0.5:.9f}'
         )
-    model = a.output / 'sparse_txt'
+    model = args.output / 'sparse_txt'
     model.mkdir(parents=True, exist_ok=True)
     (model / 'cameras.txt').write_text('\n'.join(camera_lines) + '\n')
     (model / 'images.txt').write_text('\n'.join(lines) + '\n')
@@ -168,14 +168,14 @@ def main() -> None:
         q = Rotation.from_matrix(pose[:3, :3]).as_quat()  # x, y, z, w
         eye = pose[:3, 3]
         rows.append(f'{index},{q[3]:.9f},{q[0]:.9f},{q[1]:.9f},{q[2]:.9f},{eye[0]:.9f},{eye[1]:.9f},{eye[2]:.9f}')
-    (a.output / 'trajectory.csv').write_text('\n'.join(rows) + '\n')
-    (a.output / 'splat_views.json').write_text(
+    (args.output / 'trajectory.csv').write_text('\n'.join(rows) + '\n')
+    (args.output / 'splat_views.json').write_text(
         json.dumps(
             {
                 'views': len(directions),
-                'even': a.even,
-                'targeted': len(directions) - a.even,
-                'size': a.size,
+                'even': args.even,
+                'targeted': len(directions) - args.even,
+                'size': args.size,
                 'radius': radius,
                 'focal': float(focal),
             },
@@ -184,8 +184,8 @@ def main() -> None:
         + '\n'
     )
     print(
-        f'{len(directions)} virtual views ({a.even} even, {len(directions) - a.even} targeted) '
-        f'at {a.size}px -> {a.output}'
+        f'{len(directions)} virtual views ({args.even} even, {len(directions) - args.even} targeted) '
+        f'at {args.size}px -> {args.output}'
     )
 
 

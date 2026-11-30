@@ -234,23 +234,23 @@ def summarize(results: dict, config: dict, root: Path) -> str:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--dataset', choices=DATASETS, required=True)
-    p.add_argument('--root', type=Path, required=True)
-    p.add_argument('--scenes', nargs='+', required=True)
-    p.add_argument('--jobs', type=int, default=2)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dataset', choices=DATASETS, required=True)
+    parser.add_argument('--root', type=Path, required=True)
+    parser.add_argument('--scenes', nargs='+', required=True)
+    parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument(
         '--surfaces',
         type=Path,
         default=Path('runs/real/dtu_reference_surfaces'),
         help='DTU reference surfaces, built here when missing',
     )
-    p.add_argument('--colmap', default='colmap')
-    a = p.parse_args()
-    config = DATASETS[a.dataset]
-    a.root.mkdir(parents=True, exist_ok=True)
-    scenes = [Scene(name, config, a.root, a.surfaces, a.colmap) for name in a.scenes]
-    if a.dataset == 'dtu':
+    parser.add_argument('--colmap', default='colmap')
+    args = parser.parse_args()
+    config = DATASETS[args.dataset]
+    args.root.mkdir(parents=True, exist_ok=True)
+    scenes = [Scene(name, config, args.root, args.surfaces, args.colmap) for name in args.scenes]
+    if args.dataset == 'dtu':
         for scene in scenes:
             if not scene.reference.is_file():
                 subprocess.run(
@@ -268,13 +268,13 @@ def main() -> None:
                     check=True,
                 )
     results = {}
-    with ThreadPoolExecutor(max(1, a.jobs)) as pool:
+    with ThreadPoolExecutor(max(1, args.jobs)) as pool:
         futures = {pool.submit(scene.rank): scene.name for scene in scenes}
         for future in bar(as_completed(futures), total=len(futures), desc='Stage ranking', unit='scene'):
             results[futures[future]] = future.result()
-            (a.root / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
-    print(summarize(results, config, a.root))
-    done(f'Stage ranking: {len(results)} scenes, tables in {a.root}')
+            (args.root / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
+    print(summarize(results, config, args.root))
+    done(f'Stage ranking: {len(results)} scenes, tables in {args.root}')
 
 
 if __name__ == '__main__':

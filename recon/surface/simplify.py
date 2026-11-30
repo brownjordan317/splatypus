@@ -437,19 +437,24 @@ def simplify(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mesh', type=Path)
-    p.add_argument('--output', type=Path, help='Default: <mesh>_light.ply beside it')
-    p.add_argument('--model', type=Path, help='COLMAP text model; with --trajectory, trims background first')
-    p.add_argument('--trajectory', type=Path)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('mesh', type=Path)
+    parser.add_argument('--output', type=Path, help='Default: <mesh>_light.ply beside it')
+    parser.add_argument('--model', type=Path, help='COLMAP text model; with --trajectory, trims background first')
+    parser.add_argument('--trajectory', type=Path)
+    parser.add_argument(
         '--trim-only',
         action='store_true',
         help='Trim and clean only, no merging: for a mesh recon.surface.tsdf --simplify already merged',
     )
-    a = p.parse_args()
-    output = a.output or a.mesh.with_name(a.mesh.stem + '_light.ply')
-    print(json.dumps(simplify(a.mesh, output, model=a.model, trajectory=a.trajectory, merge=not a.trim_only), indent=2))
+    args = parser.parse_args()
+    output = args.output or args.mesh.with_name(args.mesh.stem + '_light.ply')
+    print(
+        json.dumps(
+            simplify(args.mesh, output, model=args.model, trajectory=args.trajectory, merge=not args.trim_only),
+            indent=2,
+        )
+    )
     print(output)
 
 

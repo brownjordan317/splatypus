@@ -78,24 +78,24 @@ def render_depth(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--model', type=Path, required=True)
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--pose-dir', type=Path, required=True, help='Reference camera-to-world poses')
-    p.add_argument('--reference', type=Path, required=True, help='Reference mesh')
-    p.add_argument('--masks-dir', type=Path, required=True)
-    p.add_argument('--depth-dir', type=Path, required=True, help='Depth to modify in place')
-    p.add_argument('--refine-to', type=Path, help='Our object mesh: refine the placement by surface fit')
-    a = p.parse_args()
-    scene = reference_in_map(a.trajectory, a.pose_dir, a.reference, a.refine_to)
-    poses = load_poses(a.trajectory)
-    intrinsics = frame_intrinsics(a.model)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--pose-dir', type=Path, required=True, help='Reference camera-to-world poses')
+    parser.add_argument('--reference', type=Path, required=True, help='Reference mesh')
+    parser.add_argument('--masks-dir', type=Path, required=True)
+    parser.add_argument('--depth-dir', type=Path, required=True, help='Depth to modify in place')
+    parser.add_argument('--refine-to', type=Path, help='Our object mesh: refine the placement by surface fit')
+    args = parser.parse_args()
+    scene = reference_in_map(args.trajectory, args.pose_dir, args.reference, args.refine_to)
+    poses = load_poses(args.trajectory)
+    intrinsics = frame_intrinsics(args.model)
     replaced = cleared = 0
-    frames = [frame for frame in sorted(poses) if (a.depth_dir / f'{frame:08d}_grounded.npy').is_file()]
+    frames = [frame for frame in sorted(poses) if (args.depth_dir / f'{frame:08d}_grounded.npy').is_file()]
     for frame in bar(frames, desc='Reference depth', unit='frame'):
-        path = a.depth_dir / f'{frame:08d}_grounded.npy'
+        path = args.depth_dir / f'{frame:08d}_grounded.npy'
         depth = np.load(path)
-        mask = cv2.imread(str(a.masks_dir / f'{frame:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127
+        mask = cv2.imread(str(args.masks_dir / f'{frame:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127
         frame_rotation, center = poses[frame]
         reference = render_depth(scene, intrinsics[frame], frame_rotation, center, *depth.shape)
         hit = reference > 0
@@ -104,12 +104,12 @@ def main() -> None:
         cleared += int((mask & ~hit).sum())
         np.save(path, depth)
     report = {
-        'reference': str(a.reference),
+        'reference': str(args.reference),
         'frames': len(frames),
         'replaced_pixels': replaced,
         'cleared_mask_pixels': cleared,
     }
-    (a.depth_dir / 'oracle_depth.json').write_text(json.dumps(report, indent=2) + '\n')
+    (args.depth_dir / 'oracle_depth.json').write_text(json.dumps(report, indent=2) + '\n')
     done(f'Reference depth: {replaced:,} pixels replaced in {len(frames)} frames')
 
 

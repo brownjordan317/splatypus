@@ -118,41 +118,41 @@ def evaluate(points: np.ndarray, reference: Path) -> dict:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mesh', type=Path)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mesh', type=Path)
+    parser.add_argument(
         '--reference',
         type=Path,
         required=True,
         help='Scan reference folder with stl_total.ply, ObsMask.mat and Plane.mat',
     )
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--pose-dir', type=Path, required=True)
-    p.add_argument('--output', type=Path, required=True)
-    p.add_argument(
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--pose-dir', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument(
         '--sampling',
         choices=('uniform', 'grid'),
         default='uniform',
         help="mesh sampling: Open3D uniform random (default, all logged numbers) or DTUeval-python's grid",
     )
-    a = p.parse_args()
+    args = parser.parse_args()
     sample = (
         (lambda m: sample_grid(m))
-        if a.sampling == 'grid'
+        if args.sampling == 'grid'
         else (lambda m: np.asarray(m.sample_points_uniformly(int(m.get_surface_area() / DENSITY**2 * 2)).points))
     )
-    estimate_center, reference_center, rotation, scale, pose_errors = similarity(a.trajectory, a.pose_dir)
-    mesh = o3d.io.read_triangle_mesh(str(a.mesh))
+    estimate_center, reference_center, rotation, scale, pose_errors = similarity(args.trajectory, args.pose_dir)
+    mesh = o3d.io.read_triangle_mesh(str(args.mesh))
     if not len(mesh.triangles):
-        p.error(f'Empty mesh: {a.mesh}')
+        parser.error(f'Empty mesh: {args.mesh}')
     vertices = (np.asarray(mesh.vertices) - estimate_center) @ rotation * scale + reference_center
     mesh.vertices = o3d.utility.Vector3dVector(vertices * 1000.0)  # metres to DTU millimetres
     o3d.utility.random.seed(7)
     points = sample(mesh)
-    report = evaluate(points, a.reference)
-    stl = o3d.io.read_point_cloud(str(a.reference / 'stl_total.ply')).voxel_down_sample(0.5)
+    report = evaluate(points, args.reference)
+    stl = o3d.io.read_point_cloud(str(args.reference / 'stl_total.ply')).voxel_down_sample(0.5)
     shaped, scale = refine_alignment(points, np.asarray(stl.points), (10.0, 2.0))
-    shape = evaluate(shaped, a.reference)
+    shape = evaluate(shaped, args.reference)
     report.update(
         shape_chamfer_mm=shape['chamfer_mm'],
         shape_accuracy_mm=shape['accuracy_mm'],
@@ -160,11 +160,11 @@ def main() -> None:
         size_error_pct=(1 / scale - 1) * 100,
     )
     # Secondary placement: rotation from the camera orientations (see pose_similarity).
-    center, target, rotation, scale, _ = pose_similarity(a.trajectory, a.pose_dir)
-    posed = np.asarray(o3d.io.read_triangle_mesh(str(a.mesh)).vertices)
+    center, target, rotation, scale, _ = pose_similarity(args.trajectory, args.pose_dir)
+    posed = np.asarray(o3d.io.read_triangle_mesh(str(args.mesh)).vertices)
     mesh.vertices = o3d.utility.Vector3dVector(((posed - center) @ rotation * scale + target) * 1000.0)
     o3d.utility.random.seed(7)
-    oriented = evaluate(sample(mesh), a.reference)
+    oriented = evaluate(sample(mesh), args.reference)
     report.update(
         pose_aligned_chamfer_mm=oriented['chamfer_mm'],
         pose_aligned_accuracy_mm=oriented['accuracy_mm'],
@@ -174,10 +174,10 @@ def main() -> None:
         median_pose_error_mm=float(np.median(pose_errors) * 1000),
         localized_frames=len(pose_errors),
         mesh_faces=len(mesh.triangles),
-        sampling=a.sampling,
+        sampling=args.sampling,
     )
-    a.output.parent.mkdir(parents=True, exist_ok=True)
-    a.output.write_text(json.dumps(report, indent=2) + '\n')
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
 
 

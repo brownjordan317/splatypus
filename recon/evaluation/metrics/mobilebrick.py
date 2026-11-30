@@ -90,25 +90,27 @@ def official(mesh: o3d.geometry.TriangleMesh, scene: Path, seed: int = 0) -> dic
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mesh', type=Path)
-    p.add_argument('--scene', type=Path, required=True, help='MobileBrick scene with mesh/, pose/, visibility_mask.npy')
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--output', type=Path, required=True)
-    a = p.parse_args()
-    center, target, rotation, scale, _ = similarity(a.trajectory, a.scene / 'pose')
-    mesh = o3d.io.read_triangle_mesh(str(a.mesh))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('mesh', type=Path)
+    parser.add_argument(
+        '--scene', type=Path, required=True, help='MobileBrick scene with mesh/, pose/, visibility_mask.npy'
+    )
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    center, target, rotation, scale, _ = similarity(args.trajectory, args.scene / 'pose')
+    mesh = o3d.io.read_triangle_mesh(str(args.mesh))
     if not len(mesh.triangles):
-        p.error(f'Empty mesh: {a.mesh}')
+        parser.error(f'Empty mesh: {args.mesh}')
     vertices = (np.asarray(mesh.vertices) - center) @ rotation * scale + target
     mesh.vertices = o3d.utility.Vector3dVector(vertices)
-    report = official(mesh, a.scene)
-    reference = np.asarray(o3d.io.read_triangle_mesh(str(a.scene / 'mesh/gt_mesh.ply')).vertices)
+    report = official(mesh, args.scene)
+    reference = np.asarray(o3d.io.read_triangle_mesh(str(args.scene / 'mesh/gt_mesh.ply')).vertices)
     shaped, _ = refine_alignment(vertices, reference, (0.01, 0.003))
     mesh.vertices = o3d.utility.Vector3dVector(shaped)
-    report.update({f'scaled_{key}': value for key, value in official(mesh, a.scene).items()})
-    a.output.parent.mkdir(parents=True, exist_ok=True)
-    a.output.write_text(json.dumps(report, indent=2) + '\n')
+    report.update({f'scaled_{key}': value for key, value in official(mesh, args.scene).items()})
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
 
 

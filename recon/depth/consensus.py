@@ -80,11 +80,11 @@ def view_votes(
     observed = torch.zeros_like(z)
     observed[inside] = depth[v[inside], u[inside]]
     seen = inside & (observed > 0)
-    r = torch.where(seen, (observed - z) / safe, torch.zeros_like(z))
+    residual = torch.where(seen, (observed - z) / safe, torch.zeros_like(z))
     facing = (-(normals * torch.nn.functional.normalize(offset, dim=1)).sum(1)).clamp(min=0)
-    agree = torch.exp(-0.5 * (r / sigma) ** 2)
+    agree = torch.exp(-0.5 * (residual / sigma) ** 2)
     weight = facing * seen
-    return weight * agree, weight * (1 - agree) * (r > 0)
+    return weight * agree, weight * (1 - agree) * (residual > 0)
 
 
 def measure_sigma(frames, depths, intrinsics, poses, device, nearest: int = 8, samples: int = 200000) -> float:
@@ -100,21 +100,21 @@ def measure_sigma(frames, depths, intrinsics, poses, device, nearest: int = 8, s
         for other in near.tolist():
             r_other, c_other = poses[frames[other]]
             K = intrinsics[frames[other]]
-            d = depths[frames[other]]
+            other_depth = depths[frames[other]]
             camera = (world - c_other) @ r_other
             z = torch.clamp(camera[:, 2], min=1e-6)
             u, v = (
                 (K[0, 0] * camera[:, 0] / z + K[0, 2]).floor().long(),
                 (K[1, 1] * camera[:, 1] / z + K[1, 2]).floor().long(),
             )
-            ok = (camera[:, 2] > 0) & (u >= 0) & (u < d.shape[1]) & (v >= 0) & (v < d.shape[0])
-            seen = d[v[ok], u[ok]]
-            r = (seen[seen > 0] - z[ok][seen > 0]) / z[ok][seen > 0]
-            residuals.append(r[r.abs() < 0.05])
-    r = torch.cat(residuals)
-    if len(r) > samples:
-        r = r[torch.randperm(len(r), device=r.device)[:samples]]
-    return float(1.4826 * r.abs().median())
+            ok = (camera[:, 2] > 0) & (u >= 0) & (u < other_depth.shape[1]) & (v >= 0) & (v < other_depth.shape[0])
+            seen = other_depth[v[ok], u[ok]]
+            residual = (seen[seen > 0] - z[ok][seen > 0]) / z[ok][seen > 0]
+            residuals.append(residual[residual.abs() < 0.05])
+    residual = torch.cat(residuals)
+    if len(residual) > samples:
+        residual = residual[torch.randperm(len(residual), device=residual.device)[:samples]]
+    return float(1.4826 * residual.abs().median())
 
 
 def voxel_keys(points: np.ndarray, origin: np.ndarray, size: float) -> np.ndarray:
@@ -130,47 +130,48 @@ def pooled_keep(keys: np.ndarray, support: np.ndarray, violation: np.ndarray) ->
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--model', type=Path, required=True)
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--depth-dir', type=Path, required=True)
-    p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--depth-dir', type=Path, required=True)
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument(
         '--max-views',
         type=int,
         default=400,
         help='Voting views, spread evenly (default: every view of a normal capture)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--stride',
         type=int,
         default=2,
         help='Vote with every Nth pixel in each direction; every pixel still gets its voxel\'s decision',
     )
-    p.add_argument('--voxel-px', type=float, default=8.0, help='Voxel width in pixels at the median depth')
-    p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
-    a = p.parse_args()
-    poses = load_poses(a.trajectory)
-    intrinsics = frame_intrinsics(a.model)
-    frames = [f for f in sorted(poses) if (a.depth_dir / f'{f:08d}_grounded.npy').is_file()]
+    parser.add_argument('--voxel-px', type=float, default=8.0, help='Voxel width in pixels at the median depth')
+    parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
+    args = parser.parse_args()
+    poses = load_poses(args.trajectory)
+    intrinsics = frame_intrinsics(args.model)
+    frames = [f for f in sorted(poses) if (args.depth_dir / f'{f:08d}_grounded.npy').is_file()]
     if len(frames) < 3:
-        p.error('Need at least three registered frames with depth')
-    device = a.device
+        parser.error('Need at least three registered frames with depth')
+    device = args.device
     tensor = lambda x: torch.as_tensor(x, dtype=torch.float32, device=device)
     depths = {}
     for f in bar(frames, desc='Loading depth', unit='frame'):
-        d = np.load(a.depth_dir / f'{f:08d}_grounded.npy', allow_pickle=False)
+        d = np.load(args.depth_dir / f'{f:08d}_grounded.npy', allow_pickle=False)
         depths[f] = tensor(np.where(np.isfinite(d) & (d > 0), d, 0).astype('float32'))
     K = {f: tensor(intrinsics[f]) for f in frames}
     pose = {f: (tensor(poses[f][0]), tensor(poses[f][1])) for f in frames}
     voters = [
-        frames[i] for i in np.unique(np.linspace(0, len(frames) - 1, min(a.max_views, len(frames))).round().astype(int))
+        frames[i]
+        for i in np.unique(np.linspace(0, len(frames) - 1, min(args.max_views, len(frames))).round().astype(int))
     ]
     with torch.inference_mode():
         sigma = measure_sigma(frames, depths, K, pose, device)
         focal = float(np.median([float(K[f][0, 0]) for f in frames[:32]]))
         median_depth = float(torch.median(depths[frames[len(frames) // 2]][depths[frames[len(frames) // 2]] > 0]))
-        voxel = a.voxel_px * median_depth / focal
+        voxel = args.voxel_px * median_depth / focal
         origin = np.min([pose[f][1].cpu().numpy() for f in frames], 0) - 4096 * voxel  # keeps the cell indices positive
 
         def keys_of(frame, v, u, world, z):
@@ -179,16 +180,16 @@ def main() -> None:
         all_keys, all_support, all_violation = [], [], []
         for f in bar(frames, desc='Whole-scene vote', unit='frame'):
             rotation, centre = pose[f]
-            v, u, camera = to_camera(depths[f], K[f], a.stride)
+            v, u, camera = to_camera(depths[f], K[f], args.stride)
             world = camera @ rotation.T + centre
             normals = camera_normals(depths[f], K[f])[v, u] @ rotation.T
             support, violation = torch.zeros(len(u), device=device), torch.zeros(len(u), device=device)
             for other in voters:
                 if other == f:
                     continue
-                s, w = view_votes(world, normals, depths[other], K[other], *pose[other], sigma)
-                support += s
-                violation += w
+                view_support, view_violation = view_votes(world, normals, depths[other], K[other], *pose[other], sigma)
+                support += view_support
+                violation += view_violation
             all_keys.append(keys_of(f, v, u, world, camera[:, 2]))
             all_support.append(support.cpu().numpy())
             all_violation.append(violation.cpu().numpy())
@@ -198,7 +199,7 @@ def main() -> None:
             np.concatenate(all_violation).astype(np.float64),
         )
         del all_keys, all_support, all_violation
-        a.output_dir.mkdir(parents=True, exist_ok=True)
+        args.output_dir.mkdir(parents=True, exist_ok=True)
         reports = []
         for f in bar(frames, desc='Applying the decisions', unit='frame'):
             rotation, centre = pose[f]
@@ -209,7 +210,7 @@ def main() -> None:
             rejected = known & ~keep[found]  # a voxel no vote reached has no evidence against it
             out = depths[f].cpu().numpy().copy()
             out[v.cpu().numpy()[rejected], u.cpu().numpy()[rejected]] = 0
-            np.save(a.output_dir / f'{f:08d}_grounded.npy', out)
+            np.save(args.output_dir / f'{f:08d}_grounded.npy', out)
             reports.append({'frame': int(f), 'valid_pixels': int(len(keys)), 'rejected_pixels': int(rejected.sum())})
     total = sum(r['valid_pixels'] for r in reports)
     rejected = sum(r['rejected_pixels'] for r in reports)
@@ -222,7 +223,7 @@ def main() -> None:
         'rejected_fraction': rejected / max(total, 1),
         'per_frame': reports,
     }
-    (a.output_dir / 'consistency.json').write_text(json.dumps(summary, indent=2) + '\n')
+    (args.output_dir / 'consistency.json').write_text(json.dumps(summary, indent=2) + '\n')
     done(
         f"Whole-scene check: {summary['rejected_fraction']:.1%} of depth pixels rejected (sigma {sigma:.4f}, voxel {voxel:.4f}, {len(voters)} views)"
     )

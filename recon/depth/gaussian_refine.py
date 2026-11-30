@@ -1803,28 +1803,28 @@ def multiview_losses(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('sequence', type=Path, help='Prepared sequence (frames/)')
-    p.add_argument('--model', type=Path, required=True, help='Our COLMAP text model (sparse_txt)')
-    p.add_argument('--init-points', type=Path, nargs='+', required=True, help='Our point clouds (object, scene)')
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sequence', type=Path, help='Prepared sequence (frames/)')
+    parser.add_argument('--model', type=Path, required=True, help='Our COLMAP text model (sparse_txt)')
+    parser.add_argument('--init-points', type=Path, nargs='+', required=True, help='Our point clouds (object, scene)')
+    parser.add_argument(
         '--init-depth',
         type=Path,
         help='Seed the object from these depth maps (<frame>_grounded.npy) instead of the first point '
         'cloud; the other clouds (e.g. the scene) are still used',
     )
-    p.add_argument('--depth-seeds', type=int, default=300_000, help='Object surfels drawn from --init-depth')
-    p.add_argument(
+    parser.add_argument('--depth-seeds', type=int, default=300_000, help='Object surfels drawn from --init-depth')
+    parser.add_argument(
         '--background-seeds',
         type=int,
         default=0,
         help='Background surfels drawn from --init-depth outside the masks (0: use the scene cloud)',
     )
-    p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--iterations', type=int, default=3000)
-    p.add_argument('--max-points', type=int, default=300_000)
-    p.add_argument('--neighbours', type=int, default=6)
-    p.add_argument(
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--iterations', type=int, default=3000)
+    parser.add_argument('--max-points', type=int, default=300_000)
+    parser.add_argument('--neighbours', type=int, default=6)
+    parser.add_argument(
         '--neighbour-select',
         choices=('band', 'covisible'),
         default='covisible',
@@ -1832,8 +1832,8 @@ def main() -> None:
         'preferred; default since 2026-11-15: Barn 17 -> 41 F, Caterpillar 18 -> 45, no dev scene worse), or by '
         'angle alone (band, the earlier default)',
     )
-    p.add_argument('--geo-from', type=int, default=500)
-    p.add_argument(
+    parser.add_argument('--geo-from', type=int, default=500)
+    parser.add_argument(
         '--multiview-from',
         choices=('fixed', 'settled', 'agreement'),
         default='fixed',
@@ -1842,7 +1842,7 @@ def main() -> None:
         'standard error (settled; 2026-11-19, PGSR starts both at 7000 of 30000), or once cross-view '
         'agreement, watched on a neighbour without training on it, settles by the same test (agreement)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--stop',
         choices=('fixed', 'agreement', 'heldout', 'watch'),
         default='fixed',
@@ -1857,7 +1857,7 @@ def main() -> None:
         'saved as stopped_at for a second pass on every photo with that many --iterations; watch logs the '
         'held-out curve without stopping (diagnosis)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--self-prior',
         choices=('off', 'agreement'),
         default='off',
@@ -1867,38 +1867,40 @@ def main() -> None:
         '(untextured or occluded surface) keep the geometry they had once it settled instead of drifting '
         'into facets or thinning out with further steps (off; 2026-11-26, DTU scan65/69)',
     )
-    p.add_argument('--normal-weight', type=float, default=0.015)
-    p.add_argument('--normal-from', type=int, default=0, help='First iteration of the depth-normal loss')
-    p.add_argument('--geo-weight', type=float, default=0.03)
-    p.add_argument('--ncc-weight', type=float, default=0.15)
-    p.add_argument('--geo-threshold', type=float, default=1.0, help='Round-trip error (pixels) still used')
-    p.add_argument('--samples', type=int, default=102400)
-    p.add_argument(
+    parser.add_argument('--normal-weight', type=float, default=0.015)
+    parser.add_argument('--normal-from', type=int, default=0, help='First iteration of the depth-normal loss')
+    parser.add_argument('--geo-weight', type=float, default=0.03)
+    parser.add_argument('--ncc-weight', type=float, default=0.15)
+    parser.add_argument('--geo-threshold', type=float, default=1.0, help='Round-trip error (pixels) still used')
+    parser.add_argument('--samples', type=int, default=102400)
+    parser.add_argument(
         '--patch-step',
         type=float,
         default=0.5,
         help='Pixels between the 7×7 NCC patch samples (at --ncc-scale); 0.5 as PGSR (3.5-px patch)',
     )
-    p.add_argument('--ncc-scale', type=float, default=1.0, help='Resolution of the grey images patches are matched on')
-    p.add_argument(
+    parser.add_argument(
+        '--ncc-scale', type=float, default=1.0, help='Resolution of the grey images patches are matched on'
+    )
+    parser.add_argument(
         '--geo-all-pixels',
         action=argparse.BooleanOptionalAction,
         default=True,
         help='Geometric term on every valid pixel (PGSR)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--pgsr-normal-loss',
         action=argparse.BooleanOptionalAction,
         default=True,
         help="L1 between rendered and depth normals weighted by (1 - image gradient)² (PGSR's single-view loss)",
     )
-    p.add_argument(
+    parser.add_argument(
         '--squared-ncc',
         action=argparse.BooleanOptionalAction,
         default=True,
         help="PGSR's NCC cost: 1 - cc², leaving out patches that do not correlate (cost >= 0.9)",
     )
-    p.add_argument(
+    parser.add_argument(
         '--position-lr',
         type=float,
         nargs=2,
@@ -1906,57 +1908,61 @@ def main() -> None:
         metavar=('START', 'END'),
         help='Position learning rate × scene radius, decayed exponentially (3DGS / PGSR defaults)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--train-images',
         type=Path,
         help='Train on these photos (<frame>.png, e.g. the full-resolution undistorted photos LENS/image) instead '
         'of the working frames; intrinsics are scaled to them and depth is still exported at the working size',
     )
-    p.add_argument(
+    parser.add_argument(
         '--export-also',
         type=Path,
         help='Also write the depth in the other export mode (median <-> expected) to this folder, from the same Gaussians',
     )
-    p.add_argument(
+    parser.add_argument(
         '--export-gaussians',
         type=Path,
         help='Also write the fitted Gaussians as a 3DGS-layout PLY (recon.surface.splat_views)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--principal-shift',
         type=float,
         default=0.0,
         help='Shift our principal point (pixels) for --init-gaussians fitted in another frame (PGSR: 0.5)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--init-gaussians',
         type=Path,
         help='Start from trained 3D Gaussians (3DGS / PGSR point_cloud.ply in a normalised frame) instead '
         'of seeding; with --init-frame LANDMARKS the frame is undone as twodgs.normalisation',
     )
-    p.add_argument(
+    parser.add_argument(
         '--schedule-iterations',
         type=int,
         default=0,
         help='Decay the position learning rate over this many iterations instead of --iterations (to stop a '
         'run part-way through a longer schedule, e.g. at 7k of 30k; 0 = --iterations)',
     )
-    p.add_argument('--init-frame', type=Path, help='Landmarks the --init-gaussians frame was normalised by')
-    p.add_argument('--trim-every', type=int, default=0, help='Multi-view trim every N iterations (PGSR: 1000; 0 = off)')
-    p.add_argument('--trim-views', type=int, default=2, help='Prune Gaussians seen on the surface by fewer views')
-    p.add_argument(
+    parser.add_argument('--init-frame', type=Path, help='Landmarks the --init-gaussians frame was normalised by')
+    parser.add_argument(
+        '--trim-every', type=int, default=0, help='Multi-view trim every N iterations (PGSR: 1000; 0 = off)'
+    )
+    parser.add_argument('--trim-views', type=int, default=2, help='Prune Gaussians seen on the surface by fewer views')
+    parser.add_argument(
         '--sh-degree', type=int, default=3, help='Spherical-harmonic colour degree, raised every 1000 iterations'
     )
-    p.add_argument('--seed', type=int, default=0)
-    p.add_argument(
+    parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument(
         '--membrane-gaps',
         choices=('enclosed', 'all'),
         default='enclosed',
         help='Which gaps in the trusted depth the per-point trust\'s membrane spans: enclosed (a pane in its frame; '
         'the default since 2026-11-11) or all (also open space past a silhouette)',
     )
-    p.add_argument('--log-every', type=int, default=0, help='Print loss terms and multi-view usage every N iterations')
-    p.add_argument(
+    parser.add_argument(
+        '--log-every', type=int, default=0, help='Print loss terms and multi-view usage every N iterations'
+    )
+    parser.add_argument(
         '--prior',
         nargs=2,
         action='append',
@@ -1964,123 +1970,125 @@ def main() -> None:
         metavar=('NAME', 'DIR'),
         help='A depth source kept as a gated prior (repeat for several)',
     )
-    p.add_argument('--prior-weight', type=float, default=0.0)
-    p.add_argument(
+    parser.add_argument('--prior-weight', type=float, default=0.0)
+    parser.add_argument(
         '--labels',
         type=Path,
         help='Object masks (<frame>.png) to supervise a per-Gaussian foreground label, for 3D '
         'segmentation after an unmasked reconstruction; the label never moves the geometry',
     )
-    p.add_argument('--label-weight', type=float, default=0.5)
-    p.add_argument('--label-from', type=int, default=500, help='Iteration the label loss starts at')
-    p.add_argument('--export-labels', type=Path, help='Write means and foreground probability as .npz')
-    p.add_argument(
+    parser.add_argument('--label-weight', type=float, default=0.5)
+    parser.add_argument('--label-from', type=int, default=500, help='Iteration the label loss starts at')
+    parser.add_argument('--export-labels', type=Path, help='Write means and foreground probability as .npz')
+    parser.add_argument(
         '--label-solver',
         choices=('fit', 'closed-form'),
         default='fit',
         help="fit trains the label by cross-entropy; closed-form solves it optimally in one "
         "pass per view (FlashSplat's formulation), which needs no label loss at all",
     )
-    p.add_argument(
+    parser.add_argument(
         '--label-bias',
         type=float,
         default=1.0,
         help='Background weight in the closed-form solve; above 1 demands more foreground '
         'evidence (higher precision), below 1 keeps more surface (higher recall)',
     )
-    p.add_argument('--prior-sigma', type=float, default=0.005, help='Dynamic gate width (relative depth)')
-    p.add_argument(
+    parser.add_argument('--prior-sigma', type=float, default=0.005, help='Dynamic gate width (relative depth)')
+    parser.add_argument(
         '--point-trust',
         type=int,
         default=0,
         help='Every N steps, each Gaussian\'s trust from the whole sequence (point_trust) guides the points: 0 off',
     )
-    p.add_argument(
+    parser.add_argument(
         '--trust-fade',
         type=float,
         default=0.1,
         help='With --point-trust: weight of the fade on points seen past more than supported',
     )
-    p.add_argument(
+    parser.add_argument(
         '--prior-realign',
         type=int,
         default=500,
         help='With --prior-segments: re-fit the alignment to the current fit every N steps (0: only at the start)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--prior-segments',
         type=Path,
         help='Object masks (<frame>_objects.npz, recon.depth.specular_objects): inside them each prior is shifted and '
         'scaled to --init-depth on the surrounding ring, and the current fit may not veto it',
     )
-    p.add_argument('--prior-clip', type=float, default=0.01, help='Cap on the per-pixel relative difference')
-    p.add_argument('--prior-tolerance', type=float, default=0.005, help='Static gate: relative agreement across views')
-    p.add_argument(
+    parser.add_argument('--prior-clip', type=float, default=0.01, help='Cap on the per-pixel relative difference')
+    parser.add_argument(
+        '--prior-tolerance', type=float, default=0.005, help='Static gate: relative agreement across views'
+    )
+    parser.add_argument(
         '--anchor-share',
         type=float,
         default=0.0,
         help="Structure-from-motion anchors: the camera solve's sparse points pull the rendered depth (robust, each "
         'weighed by its own depth uncertainty); scaled at the first step to this share of the candidate pulls (0: off)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--vignette',
         choices=('off', 'learn'),
         default='off',
         help='Learn one radial brightness falloff for the camera (1 + a r^2 + b r^4) applied to the render',
     )
-    p.add_argument(
+    parser.add_argument(
         '--edge-weight',
         choices=('off', 'adaptive'),
         default='off',
         help="Weigh the colour loss per image ring by the fit's own running colour error there",
     )
-    p.add_argument(
+    parser.add_argument(
         '--prior-noveto',
         action='append',
         default=[],
         metavar='NAME',
         help='A --prior the fit may not hold back (no closeness gate, no trust reduction, no clip; repeatable)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--fit-veto',
         choices=('on', 'off'),
         default='on',
         help="Whether a candidate's pull is weighed by its closeness to the current fit (on), or not at all (off: "
         'the photos decide, through --prior-judge photometric and --rejudge-every)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--prior-combine',
         choices=('mean', 'best'),
         default='mean',
         help='How candidates share a pixel: every gated candidate pulls, weighted (mean), or only the one with the '
         "strongest cross-view evidence (best), so an added candidate cannot dilute or blend the others' pull",
     )
-    p.add_argument(
+    parser.add_argument(
         '--dump-targets',
         type=Path,
         metavar='DIR',
         help='Write each candidate-combining rule\'s per-pixel pull target (mean, best) to DIR and exit before training',
     )
-    p.add_argument(
+    parser.add_argument(
         '--dump-fit',
         type=Path,
         metavar='DIR',
         help='With --dump-targets: a trained depth standing in for the current fit',
     )
-    p.add_argument(
+    parser.add_argument(
         '--prior-precision',
         choices=('half', 'float'),
         default='half',
         help='Storage of the candidate depths (the pull targets): half saves memory but rounds each to 1 part in 2048',
     )
-    p.add_argument(
+    parser.add_argument(
         '--prior-judge',
         choices=('geometric', 'photometric', 'both'),
         default='geometric',
         help="What decides each candidate's gate: its agreement with itself across views (geometric), how well the "
         'photos match at its depth against the other candidates (photometric), or both multiplied',
     )
-    p.add_argument(
+    parser.add_argument(
         '--rejudge-every',
         type=int,
         default=0,
@@ -2088,53 +2096,55 @@ def main() -> None:
         'photos re-judge the candidates and the current fit together, the fit deciding which photos see each '
         'pixel, and point trust counts geometric support only as far as the photos confirm the fit (0: off)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--photo-descriptor',
         choices=('grey', 'gradient'),
         default='grey',
         help='Image the photometric judge matches patches on: grey, or its gradient magnitude',
     )
-    p.add_argument(
+    parser.add_argument(
         '--prior-static',
         action=argparse.BooleanOptionalAction,
         default=True,
         help='Use the cross-view static gate (off: every source pixel weighs 1)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--hold-out-every',
         type=int,
         default=0,
         help='Leave every Nth photo out of the fit and score each Gaussian on them (0 = off)',
     )
-    p.add_argument('--hold-out-offset', type=int, default=4)
-    p.add_argument(
+    parser.add_argument('--hold-out-offset', type=int, default=4)
+    parser.add_argument(
         '--novel-views',
         action='store_true',
         help='Also render a camera halfway between each pair of consecutive '
         'training cameras: OUTPUT/novel/<k>_render.npy (RGB) and <k>_depth.npy, cameras in novel/cameras.npz',
     )
-    p.add_argument(
+    parser.add_argument(
         '--pose-from',
         type=int,
         default=0,
         help='Refine every camera pose from this iteration (0 = off); cameras written to OUTPUT/poses',
     )
-    p.add_argument(
+    parser.add_argument(
         '--pose-lr',
         type=float,
         default=1e-4,
         help='Adam step for the pose correction (radians; translation in scene radii)',
     )
-    p.add_argument('--trajectory', type=Path, help='Trajectory to rewrite with refined poses (default MODEL/../export)')
-    p.add_argument(
+    parser.add_argument(
+        '--trajectory', type=Path, help='Trajectory to rewrite with refined poses (default MODEL/../export)'
+    )
+    parser.add_argument(
         '--exposure-from',
         type=int,
         default=300,
         help='Learn a gain and offset per photo from this iteration (PGSR: 1000 of 30k; 0 = off)',
     )
-    p.add_argument('--densify-from', type=int, default=500)
-    p.add_argument('--densify-until', type=int, default=1500, help='0 turns densification off')
-    p.add_argument(
+    parser.add_argument('--densify-from', type=int, default=500)
+    parser.add_argument('--densify-until', type=int, default=1500, help='0 turns densification off')
+    parser.add_argument(
         '--snapshots',
         type=int,
         default=0,
@@ -2142,19 +2152,19 @@ def main() -> None:
         'depth) into OUTPUT/snapshots/<step>/, for a snapshot ensemble (runs/tnt_diag/depth_median.py). '
         '0 = off',
     )
-    p.add_argument(
+    parser.add_argument(
         '--fused-ssim',
         action='store_true',
         help='SSIM loss through the fused-ssim CUDA kernel (same window and constants; Taming 3DGS speed-up)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--selective-adam',
         action='store_true',
         help="gsplat's SelectiveAdam: Gaussians without a gradient this step keep their parameters and moments "
         '(Taming 3DGS speed-up; an approximation of Adam, measured before use)',
     )
-    p.add_argument('--densify-every', type=int, default=100)
-    p.add_argument(
+    parser.add_argument('--densify-every', type=int, default=100)
+    parser.add_argument(
         '--representation',
         choices=('surfel', 'planar', 'planar-isotropic'),
         default='planar',
@@ -2162,135 +2172,139 @@ def main() -> None:
         'Temples F on every development scene and both protocols, DTU unchanged; docs/LOG.md), 2DGS '
         'surfels, or planar starting round and unrotated as PGSR does from SfM points',
     )
-    p.add_argument(
+    parser.add_argument(
         '--opacity-reset-every',
         type=int,
         default=0,
         help='During densification, cap opacities at 0.01 every N iterations (PGSR / 3DGS: 3000; 0 = off)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--abs-grad-threshold',
         type=float,
         default=0.0,
         help='Also grow Gaussians whose mean absolute screen gradient exceeds this (PGSR: 0.0008; 0 = off)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--max-screen-size',
         type=float,
         default=0.0,
         help='After the first opacity reset, prune Gaussians wider than this many pixels (PGSR: 20; 0 = off)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--abs-split-pixels',
         type=float,
         default=0.0,
         help='Let the absolute gradient only split Gaussians wider than this many pixels on screen, never clone '
         '(PGSR: 20; 0 = it grows any Gaussian)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--world-prune',
         type=float,
         default=0.0,
         help='While densifying, prune Gaussians larger than this x scene radius (PGSR: 0.1; 0 = off)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--densify-all-losses',
         action='store_true',
         help='Densification statistics from the geometry render\'s screen gradients as well as the colour '
         'render\'s, as PGSR, whose single render carries every loss (planar Gaussians; diagnostic)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--geo-ref-any-alpha',
         action='store_true',
         help='Multi-view terms on every pixel with rendered depth, as PGSR, not only where alpha > 0.5 (diagnostic)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--geo-detach-other',
         action='store_true',
         help='No gradient into the neighbour view\'s depth through the multi-view terms (diagnostic)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--opaque-other',
         action='store_true',
         help='Multi-view terms read the neighbour view\'s depth only where it is opaque (alpha > 0.5, as the '
         'reference view and the export), not wherever any Gaussian covers it: after an opacity reset a '
         'translucent pixel\'s depth blends the near surface with the background seen through a gap',
     )
-    p.add_argument(
+    parser.add_argument(
         '--mip-filter',
         action='store_true',
         help="Mip-Splatting's 3D filter on the in-plane axes: no Gaussian finer than its nearest view resolves",
     )
-    p.add_argument(
+    parser.add_argument(
         '--ray-colour',
         type=float,
         default=0.0,
         help="AmbiSuR's ray-colour variance, summed over pixels, at this weight (theirs 1e-5; 0 = off)",
     )
-    p.add_argument(
+    parser.add_argument(
         '--pca-weight',
         type=float,
         default=0.0,
         help="PCAsplat's local-PCA regulariser, this weight rising x10 by the end (theirs 1; 0 = off); starts with "
         "the multi-view terms; its normal term takes --normal-weight",
     )
-    p.add_argument(
+    parser.add_argument(
         '--pca-neighbours', type=int, default=16, help='Neighbourhood size of --pca-weight (the paper gives none)'
     )
-    p.add_argument(
+    parser.add_argument(
         '--appearance',
         choices=('off', 'cnn'),
         default='off',
         help='Decoupled appearance (VastGaussian / GOF): a per-photo gain map from a small CNN, in the L1 term',
     )
-    p.add_argument(
+    parser.add_argument(
         '--min-opacity',
         type=float,
         default=0.005,
         help='Prune Gaussians below this opacity while densifying (3DGS / PGSR default 0.005; PGSR T&T script 0.05)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--grad-threshold', type=float, default=0.0002, help='Mean screen-space gradient that triggers growth'
     )
-    p.add_argument('--split-size', type=float, default=0.01, help='Surfels larger than this × scene radius are split')
-    p.add_argument(
+    parser.add_argument(
+        '--split-size', type=float, default=0.01, help='Surfels larger than this × scene radius are split'
+    )
+    parser.add_argument(
         '--export',
         choices=('median', 'expected'),
         default='median',
         help='Depth written out: where accumulated opacity passes 0.5 (2DGS), or the alpha-weighted mean',
     )
-    p.add_argument('--init-opacity', type=float, default=0.9)
-    p.add_argument('--init-size', type=float, default=0.7, help='Starting surfel radius / nearest-neighbour spacing')
-    a = p.parse_args()
-    if a.stop in ('heldout', 'watch') and not a.hold_out_every:
-        p.error('--stop heldout needs --hold-out-every')
+    parser.add_argument('--init-opacity', type=float, default=0.9)
+    parser.add_argument(
+        '--init-size', type=float, default=0.7, help='Starting surfel radius / nearest-neighbour spacing'
+    )
+    args = parser.parse_args()
+    if args.stop in ('heldout', 'watch') and not args.hold_out_every:
+        parser.error('--stop heldout needs --hold-out-every')
     global FUSED_SSIM
-    FUSED_SSIM = a.fused_ssim
-    torch.manual_seed(a.seed)
-    rng = np.random.default_rng(a.seed)
+    FUSED_SSIM = args.fused_ssim
+    torch.manual_seed(args.seed)
+    rng = np.random.default_rng(args.seed)
     device = 'cuda'
     started = time.time()
-    views = Views(a.sequence, a.model, device, a.principal_shift, a.labels, a.train_images)
-    shared = covisibility(a.model, views.numbers) if a.neighbour_select == 'covisible' else None
-    near = neighbours(views.rotations, views.translations, a.neighbours, (10.0, 35.0), shared)
-    if a.init_depth is not None:
-        parts = [depth_seeds(views, a.init_depth, a.sequence, a.depth_seeds, rng)]
-        if a.background_seeds > 0:
-            parts.append(depth_seeds(views, a.init_depth, a.sequence, a.background_seeds, rng, 'background'))
-        elif len(a.init_points) > 1:
-            parts.append(load_points(a.init_points[1:], a.max_points))
+    views = Views(args.sequence, args.model, device, args.principal_shift, args.labels, args.train_images)
+    shared = covisibility(args.model, views.numbers) if args.neighbour_select == 'covisible' else None
+    near = neighbours(views.rotations, views.translations, args.neighbours, (10.0, 35.0), shared)
+    if args.init_depth is not None:
+        parts = [depth_seeds(views, args.init_depth, args.sequence, args.depth_seeds, rng)]
+        if args.background_seeds > 0:
+            parts.append(depth_seeds(views, args.init_depth, args.sequence, args.background_seeds, rng, 'background'))
+        elif len(args.init_points) > 1:
+            parts.append(load_points(args.init_points[1:], args.max_points))
         xyz, rgb, normals, spacing = (np.concatenate(values) for values in zip(*parts))
     else:
-        xyz, rgb, normals, spacing = load_points(a.init_points, a.max_points)
-    if a.init_gaussians is not None:
+        xyz, rgb, normals, spacing = load_points(args.init_points, args.max_points)
+    if args.init_gaussians is not None:
         from recon.evaluation.baselines.twodgs import normalisation
 
-        center, radius = normalisation(a.init_frame) if a.init_frame is not None else (np.zeros(3), 1.0)
-        gaussians = load_gaussians(a.init_gaussians, device, center, radius)
+        center, radius = normalisation(args.init_frame) if args.init_frame is not None else (np.zeros(3), 1.0)
+        gaussians = load_gaussians(args.init_gaussians, device, center, radius)
     else:
-        if a.representation == 'surfel':
-            gaussians = Gaussians(xyz, rgb, normals, spacing, device, a.init_opacity, a.init_size)
-            gaussians.export = a.export
+        if args.representation == 'surfel':
+            gaussians = Gaussians(xyz, rgb, normals, spacing, device, args.init_opacity, args.init_size)
+            gaussians.export = args.export
         else:  # PGSR's flattened 3D Gaussians with plane depth
             gaussians = Gaussians3D(
                 xyz,
@@ -2298,14 +2312,14 @@ def main() -> None:
                 normals,
                 spacing,
                 device,
-                a.init_opacity,
-                a.init_size,
-                isotropic=a.representation == 'planar-isotropic',
+                args.init_opacity,
+                args.init_size,
+                isotropic=args.representation == 'planar-isotropic',
             )
-    horizon = a.schedule_iterations or a.iterations  # learning-rate decay length
+    horizon = args.schedule_iterations or args.iterations  # learning-rate decay length
     lr = lambda start, end, step: start * (end / start) ** min(step / horizon, 1)
     groups = [
-        {'params': [gaussians.means], 'lr': a.position_lr[0] * views.radius, 'name': 'means'},
+        {'params': [gaussians.means], 'lr': args.position_lr[0] * views.radius, 'name': 'means'},
         {'params': [gaussians.quats], 'lr': 1e-3},
         {'params': [gaussians.scales], 'lr': 5e-3},
         {'params': [gaussians.opacities], 'lr': 5e-2},
@@ -2313,7 +2327,7 @@ def main() -> None:
         {'params': [gaussians.shN], 'lr': 2.5e-3 / 20},
         {'params': [gaussians.labels], 'lr': 5e-2},
     ]
-    if a.selective_adam:  # gsplat's SelectiveAdam (Taming 3DGS): only Gaussians with a gradient this step move
+    if args.selective_adam:  # gsplat's SelectiveAdam (Taming 3DGS): only Gaussians with a gradient this step move
         from gsplat.optimizers import SelectiveAdam
 
         optimiser = SelectiveAdam(groups, eps=1e-15, betas=(0.9, 0.999))
@@ -2321,9 +2335,9 @@ def main() -> None:
         optimiser = torch.optim.Adam(groups, eps=1e-15)
     pose_delta = pose_optimiser = None
     base_viewmats = views.viewmats.clone()
-    if a.pose_from:
+    if args.pose_from:
         pose_delta = torch.zeros(len(views.numbers), 6, device=device, requires_grad=True)
-        pose_optimiser = torch.optim.Adam([pose_delta], lr=a.pose_lr)
+        pose_optimiser = torch.optim.Adam([pose_delta], lr=args.pose_lr)
     exposure = exposure_optimiser = None
     # Lens vignetting and frame edges (2026-11-12): the same sparse point is about 14% darker near Truck's corners than at the
     # centre (9% on Ignatius), which the per-photo gain and offset cannot model. --vignette learn fits one radial falloff
@@ -2344,10 +2358,10 @@ def main() -> None:
     # calibrated against the fit), so well-triangulated points pull hard and silhouette outliers cannot dominate. Its scale is
     # set once, at the first step, to --anchor-share times the candidate pulls' (or the colour loss's) size: no tuned weight.
     anchors, anchor_scale, anchor_log = {}, None, []
-    if a.anchor_share > 0:
+    if args.anchor_share > 0:
         from recon.cameras.point_uncertainty import load as load_points_uncertainty
 
-        sp = load_points_uncertainty(a.model)
+        sp = load_points_uncertainty(args.model)
         k = views.width / sp['size'][0]  # training on larger photos scales the pixels
         index = {n: i for i, n in enumerate(views.numbers)}
         for fr in np.unique(sp['frame']):
@@ -2363,36 +2377,36 @@ def main() -> None:
                     sp['rel_sigma'][m],
                 )
             )
-    if a.vignette == 'learn':
+    if args.vignette == 'learn':
         vignette = torch.zeros(2, device=device, requires_grad=True)
         vignette_optimiser = torch.optim.Adam([vignette], lr=1e-3)
     ring = (r2.sqrt() * 10).long().clamp(max=9)  # 10 rings out to the corners
     ring_error, ring_weight = torch.full((10,), float('nan'), device=device), torch.ones(10, device=device)
-    if a.exposure_from:
+    if args.exposure_from:
         exposure = torch.zeros(len(views.numbers), 2, device=device, requires_grad=True)
         exposure_optimiser = torch.optim.Adam([exposure], lr=1e-3, betas=(0.9, 0.99))
     appearance = appearance_optimiser = None
-    if a.appearance == 'cnn':
+    if args.appearance == 'cnn':
         appearance = Appearance(len(views.numbers)).to(device)
         appearance_optimiser = torch.optim.Adam(appearance.parameters(), lr=1e-3)
-    if (a.mip_filter or a.ray_colour or a.pca_weight) and not isinstance(gaussians, Gaussians3D):
-        p.error('--mip-filter, --ray-colour and --pca-weight need --representation planar')
-    gaussians.ray_colour = a.ray_colour > 0
+    if (args.mip_filter or args.ray_colour or args.pca_weight) and not isinstance(gaussians, Gaussians3D):
+        parser.error('--mip-filter, --ray-colour and --pca-weight need --representation planar')
+    gaussians.ray_colour = args.ray_colour > 0
     pca_index, pca_start, pca_log = None, None, []
     priors = None
-    if a.prior and a.prior_weight > 0:
+    if args.prior and args.prior_weight > 0:
         priors = Priors(
             views,
-            [(name, Path(directory)) for name, directory in a.prior],
+            [(name, Path(directory)) for name, directory in args.prior],
             near,
-            a.prior_tolerance,
-            a.sequence,
+            args.prior_tolerance,
+            args.sequence,
             device,
-            a.prior_segments,
-            a.init_depth if a.prior_segments else None,
-            a.prior_judge,
-            a.photo_descriptor,
-            torch.float32 if a.prior_precision == 'float' else torch.float16,
+            args.prior_segments,
+            args.init_depth if args.prior_segments else None,
+            args.prior_judge,
+            args.photo_descriptor,
+            torch.float32 if args.prior_precision == 'float' else torch.float16,
         )
         if priors.photo_report:
             print(
@@ -2400,30 +2414,34 @@ def main() -> None:
                 f"of candidate pixels, best {priors.photo_report['best_share']}, {priors.photo_report['seconds']:.0f} s",
                 flush=True,
             )
-        if not a.prior_static:
+        if not args.prior_static:
             priors.static = (priors.depth > 0).half()
-        priors.fit_veto = a.fit_veto == 'on'
-        priors.combine = a.prior_combine
-        if a.prior_noveto:
-            unknown = set(a.prior_noveto) - set(priors.names)
+        priors.fit_veto = args.fit_veto == 'on'
+        priors.combine = args.prior_combine
+        if args.prior_noveto:
+            unknown = set(args.prior_noveto) - set(priors.names)
             if unknown:
-                p.error(f'--prior-noveto names no --prior: {sorted(unknown)}')
-            priors.noveto = torch.tensor([n in a.prior_noveto for n in priors.names], device=device)
-    if a.dump_targets:
+                parser.error(f'--prior-noveto names no --prior: {sorted(unknown)}')
+            priors.noveto = torch.tensor([n in args.prior_noveto for n in priors.names], device=device)
+    if args.dump_targets:
         if priors is None:
-            p.error('--dump-targets needs --prior')
-        report = dump_targets(priors, views, a.dump_targets, a.dump_fit, a.prior_sigma, a.model, a.prior_tolerance)
+            parser.error('--dump-targets needs --prior')
+        report = dump_targets(
+            priors, views, args.dump_targets, args.dump_fit, args.prior_sigma, args.model, args.prior_tolerance
+        )
         print('targets:', json.dumps(report), flush=True)
         return
     setup = time.time() - started
     order = []
-    held_out = set(range(a.hold_out_offset, len(views.numbers), a.hold_out_every)) if a.hold_out_every else set()
+    held_out = (
+        set(range(args.hold_out_offset, len(views.numbers), args.hold_out_every)) if args.hold_out_every else set()
+    )
     train = [i for i in range(len(views.numbers)) if i not in held_out]
     near = [[j for j in others if j not in held_out] for others in near]
     accum = torch.zeros(len(gaussians.means), device=device)
     count = torch.zeros_like(accum)
     accum_abs, biggest = torch.zeros_like(accum), torch.zeros_like(accum)
-    gaussians.absgrad = a.abs_grad_threshold > 0
+    gaussians.absgrad = args.abs_grad_threshold > 0
     grown = {'split': 0, 'cloned': 0, 'pruned': 0, 'opacity_resets': 0}
     stats = {
         'sampled': 0,
@@ -2438,12 +2456,12 @@ def main() -> None:
     settled_at, pass_losses, last_pass, pass_steps = None, [], None, 0  # --multiview-from settled / agreement
     stopped_at, stop_losses, stop_last, stop_steps, stop_now = None, [], None, 0, False  # --stop
     heldout_curve, self_at, self_share = [], None, None
-    snapshot_steps = snapshot_schedule(a.snapshots, a.densify_until, a.iterations)
+    snapshot_steps = snapshot_schedule(args.snapshots, args.densify_until, args.iterations)
     # GS_PROFILE=FIRST:LAST profiles those steps with torch.profiler and writes the per-operation table to
     # OUTPUT/profile.txt (2026-11-24: find where a training step's time goes before more speed work)
     window = [int(x) for x in os.environ['GS_PROFILE'].split(':')] if os.environ.get('GS_PROFILE') else None
     profiler = None
-    for step in range(a.iterations):
+    for step in range(args.iterations):
         if stop_now:
             break
         if window and step == window[0]:
@@ -2455,30 +2473,32 @@ def main() -> None:
         if profiler is not None and step == window[1]:
             torch.cuda.synchronize()
             profiler.__exit__(None, None, None)
-            a.output_dir.mkdir(parents=True, exist_ok=True)
+            args.output_dir.mkdir(parents=True, exist_ok=True)
             table = profiler.key_averages().table(sort_by='cuda_time_total', row_limit=40)
             table_cpu = profiler.key_averages().table(sort_by='cpu_time_total', row_limit=25)
-            (a.output_dir / 'profile.txt').write_text(
+            (args.output_dir / 'profile.txt').write_text(
                 f'steps {window[0]}-{window[1]}\n\nby GPU time\n{table}\n\nby CPU time\n{table_cpu}\n'
             )
             profiler = None
-        optimiser.param_groups[0]['lr'] = lr(*a.position_lr, step) * views.radius
-        if a.mip_filter and (
-            gaussians.filter3d is None or len(gaussians.filter3d) != len(gaussians.means) or step % a.densify_every == 0
+        optimiser.param_groups[0]['lr'] = lr(*args.position_lr, step) * views.radius
+        if args.mip_filter and (
+            gaussians.filter3d is None
+            or len(gaussians.filter3d) != len(gaussians.means)
+            or step % args.densify_every == 0
         ):
             gaussians.filter3d = mip_filter(
                 gaussians, views, train
             )  # as Mip-Splatting: after growth and every 100 steps
-        gaussians.sh_degree = max(start_degree, min(a.sh_degree, step // 1000))
+        gaussians.sh_degree = max(start_degree, min(args.sh_degree, step // 1000))
         if not order:
             order = list(rng.permutation(train))
         ref = int(order.pop())
-        if a.point_trust and step > 0 and step % a.point_trust == 0:
+        if args.point_trust and step > 0 and step % args.point_trust == 0:
             if (
-                a.rejudge_every
+                args.rejudge_every
                 and priors is not None
                 and getattr(priors, 'judge', 'geometric') != 'geometric'
-                and step % a.rejudge_every == 0
+                and step % args.rejudge_every == 0
             ):
                 with torch.no_grad():
                     fit = torch.stack(
@@ -2488,7 +2508,7 @@ def main() -> None:
                         ]
                     )
                 fit_gate, judged = priors.rejudge(
-                    views, fit, trust_log[-1]['tolerance'] if trust_log else a.prior_tolerance * 2
+                    views, fit, trust_log[-1]['tolerance'] if trust_log else args.prior_tolerance * 2
                 )
                 del fit
                 judged['step'] = step
@@ -2498,7 +2518,7 @@ def main() -> None:
                     flush=True,
                 )
             trust, trust_tol = point_trust(
-                gaussians, views, priors.inside if priors is not None else None, a.membrane_gaps, fit_gate
+                gaussians, views, priors.inside if priors is not None else None, args.membrane_gaps, fit_gate
             )
             trust_log.append(
                 {
@@ -2515,22 +2535,22 @@ def main() -> None:
         if (
             priors is not None
             and priors.inside is not None
-            and a.prior_realign
+            and args.prior_realign
             and step > 0
-            and step % a.prior_realign == 0
+            and step % args.prior_realign == 0
         ):
             # the alignment follows the fit: candidates are re-fitted to the fit's own depth on each object's ring
             with torch.no_grad():
                 for i in range(len(views.numbers)):
                     if priors.objects[i]:
                         priors.align(i, gaussians.depth_only(views, i, export=True).float().cpu().numpy())
-        if pose_delta is not None and step >= a.pose_from:
+        if pose_delta is not None and step >= args.pose_from:
             views.viewmats = refined_viewmats(base_viewmats, pose_delta, views.radius)
         out = gaussians(views, ref)
-        densifying = a.densify_from <= step < a.densify_until
+        densifying = args.densify_from <= step < args.densify_until
         if densifying:
             out['gradient'].retain_grad()
-            if a.densify_all_losses and 'geometry_gradient' in out:
+            if args.densify_all_losses and 'geometry_gradient' in out:
                 out['geometry_gradient'].retain_grad()
         image, depth, alpha = out['image'], out['depth'], out['alpha']
         normals_r, surface = out['normal'], out['depth_normal']
@@ -2539,11 +2559,11 @@ def main() -> None:
             image = image * (1 + vignette[0] * r2 + vignette[1] * r2 * r2)
         structure = 1 - ssim(image, target)
         compensated = image
-        if exposure is not None and step >= a.exposure_from and float(structure) < 0.5:
+        if exposure is not None and step >= args.exposure_from and float(structure) < 0.5:
             compensated = torch.exp(exposure[ref, 0]) * image + exposure[ref, 1]
-        if appearance is not None and step >= a.exposure_from:
+        if appearance is not None and step >= args.exposure_from:
             compensated = compensated * appearance(image.detach(), ref)
-        if a.edge_weight == 'adaptive':
+        if args.edge_weight == 'adaptive':
             residual = (compensated - target).abs().mean(0)
             with torch.no_grad():
                 per_ring = torch.zeros(10, device=device).scatter_add_(
@@ -2555,14 +2575,14 @@ def main() -> None:
             rgb_loss = 0.8 * (w * residual).sum() / w.sum() + 0.2 * structure
         else:
             rgb_loss = 0.8 * (compensated - target).abs().mean() + 0.2 * structure
-        if a.pgsr_normal_loss:
+        if args.pgsr_normal_loss:
             normal_loss = (views.gradient_weight(ref) * (surface * alpha[..., None] - normals_r).abs().sum(-1)).mean()
         else:
             normal_loss = (alpha * (1 - (normals_r * surface).sum(-1))).mean()
-        if a.multiview_from in ('settled', 'agreement'):
+        if args.multiview_from in ('settled', 'agreement'):
             normal_on = geo_on = settled_at is not None and step >= settled_at
             if settled_at is None:
-                if a.multiview_from == 'settled':
+                if args.multiview_from == 'settled':
                     pass_losses.append(rgb_loss.detach())
                 elif near[ref]:  # watch cross-view agreement without training on it
                     with torch.no_grad():
@@ -2572,17 +2592,17 @@ def main() -> None:
                             ref,
                             other,
                             depth.detach(),
-                            gaussians.depth_only(views, other, opaque=a.opaque_other),
+                            gaussians.depth_only(views, other, opaque=args.opaque_other),
                             normals_r.detach(),
                             alpha.detach(),
-                            a.samples,
-                            a.geo_threshold,
+                            args.samples,
+                            args.geo_threshold,
                             None,
-                            a.patch_step,
-                            a.geo_all_pixels,
-                            a.ncc_scale,
-                            a.squared_ncc,
-                            a.geo_ref_any_alpha,
+                            args.patch_step,
+                            args.geo_all_pixels,
+                            args.ncc_scale,
+                            args.squared_ncc,
+                            args.geo_ref_any_alpha,
                         )
                     if watched is not None:
                         pass_losses.append(watched[0].detach())
@@ -2593,39 +2613,41 @@ def main() -> None:
                     if last_pass is not None and fit_settled(last_pass, current):
                         settled_at = step + 1
                         print(
-                            f'{"photometric fit" if a.multiview_from == "settled" else "cross-view agreement"} settled at '
+                            f'{"photometric fit" if args.multiview_from == "settled" else "cross-view agreement"} settled at '
                             f'{settled_at}: multi-view and normal terms on',
                             flush=True,
                         )
                     last_pass = current
         else:
-            normal_on, geo_on = step >= a.normal_from, step >= a.geo_from
-        loss = rgb_loss + (a.normal_weight if normal_on else 0.0) * normal_loss + out['regulariser']
+            normal_on, geo_on = step >= args.normal_from, step >= args.geo_from
+        loss = rgb_loss + (args.normal_weight if normal_on else 0.0) * normal_loss + out['regulariser']
         if 'ray_colour' in out:
-            loss = loss + a.ray_colour * out['ray_colour']
-        if a.pca_weight and geo_on:
+            loss = loss + args.ray_colour * out['ray_colour']
+        if args.pca_weight and geo_on:
             if pca_start is None:
                 pca_start = step
             if pca_index is None or len(pca_index) != len(gaussians.means) or (step - pca_start) % 500 == 0:
-                pca_index = pca_neighbours(gaussians.means, a.pca_neighbours)
+                pca_index = pca_neighbours(gaussians.means, args.pca_neighbours)
             eigen, alignment = pca_losses(gaussians, pca_index, batch=1 << 16)
-            weight = a.pca_weight * (1 + 9 * (step - pca_start) / max(a.iterations - pca_start, 1))  # PCAsplat: 1 -> 10
-            loss = loss + weight * eigen + a.normal_weight * alignment
+            weight = args.pca_weight * (
+                1 + 9 * (step - pca_start) / max(args.iterations - pca_start, 1)
+            )  # PCAsplat: 1 -> 10
+            loss = loss + weight * eigen + args.normal_weight * alignment
             if step % 1000 == 0:
                 pca_log.append({'step': step, 'eigen': float(eigen), 'alignment': float(alignment)})
-        if views.masks is not None and a.label_weight > 0 and step >= a.label_from:
+        if views.masks is not None and args.label_weight > 0 and step >= args.label_from:
             # Binary cross-entropy of the composited foreground probability against the mask, wherever the
             # render has coverage. Every view votes, so a mask that eats part of the object in one frame is
             # outvoted instead of deleting that surface, which is what costs 12.6 points in object mode.
             label, label_alpha = gaussians.render_labels(views, [ref])
             covered = label_alpha[0] > 0.1
             if covered.any():
-                loss = loss + a.label_weight * F.binary_cross_entropy(
+                loss = loss + args.label_weight * F.binary_cross_entropy(
                     label[0][covered].clamp(1e-6, 1 - 1e-6), views.masks[ref][covered]
                 )
         if priors is not None:
-            prior_loss = priors.loss(ref, depth, a.prior_sigma, a.prior_clip)
-            loss = loss + a.prior_weight * prior_loss
+            prior_loss = priors.loss(ref, depth, args.prior_sigma, args.prior_clip)
+            loss = loss + args.prior_weight * prior_loss
         if anchors and ref in anchors:
             au, av, az, asg = anchors[ref]
             rendered_a = sample(depth, au, av)
@@ -2634,29 +2656,32 @@ def main() -> None:
                 r = (rendered_a[seen] - az[seen]) / (az[seen] * asg[seen].clamp(min=1e-5))
                 anchor_loss = torch.log1p(r * r).mean()
                 if anchor_scale is None:  # once: match the size of the pulls
-                    reference = (a.prior_weight * prior_loss) if priors is not None else rgb_loss
-                    anchor_scale = a.anchor_share * float(reference.detach()) / max(float(anchor_loss.detach()), 1e-12)
+                    reference = (args.prior_weight * prior_loss) if priors is not None else rgb_loss
+                    anchor_scale = (
+                        args.anchor_share * float(reference.detach()) / max(float(anchor_loss.detach()), 1e-12)
+                    )
                 loss = loss + anchor_scale * anchor_loss
                 if step % 500 == 0:
                     anchor_log.append({'step': step, 'median_abs_r': float(r.abs().median()), 'seen': int(seen.sum())})
-        if trust is not None and len(trust) == len(gaussians.means) and a.trust_fade:
+        if trust is not None and len(trust) == len(gaussians.means) and args.trust_fade:
             # points the sequence sees past more often than it supports fade, so a mirror world does not stay as geometry
             loss = (
                 loss
-                + a.trust_fade * (torch.sigmoid(gaussians.opacities).squeeze(-1) * (1 - 2 * trust).clamp(min=0)).mean()
+                + args.trust_fade
+                * (torch.sigmoid(gaussians.opacities).squeeze(-1) * (1 - 2 * trust).clamp(min=0)).mean()
             )
         # Logged values are read back only when they will be printed: each float() of a CUDA tensor makes the
         # CPU wait for the GPU, and with --log-every 0 (the pipeline's default) they were synced and discarded
         # several times a step.
-        logging = bool(a.log_every)
+        logging = bool(args.log_every)
         if logging:
             stats['terms']['rgb'].append(float(rgb_loss))
             stats['terms']['normal'].append(float(normal_loss))
         if geo_on and near[ref]:
             stats['steps'] += 1
             other = int(near[ref][rng.integers(len(near[ref]))])
-            depth_o = gaussians.depth_only(views, other, opaque=a.opaque_other)
-            if a.geo_detach_other:
+            depth_o = gaussians.depth_only(views, other, opaque=args.opaque_other)
+            if args.geo_detach_other:
                 depth_o = depth_o.detach()
             terms = multiview_losses(
                 views,
@@ -2666,40 +2691,42 @@ def main() -> None:
                 depth_o,
                 normals_r,
                 alpha,
-                a.samples,
-                a.geo_threshold,
+                args.samples,
+                args.geo_threshold,
                 stats if logging else None,
-                a.patch_step,
-                a.geo_all_pixels,
-                a.ncc_scale,
-                a.squared_ncc,
-                a.geo_ref_any_alpha,
+                args.patch_step,
+                args.geo_all_pixels,
+                args.ncc_scale,
+                args.squared_ncc,
+                args.geo_ref_any_alpha,
             )
             if terms is not None:
                 stats['active'] += 1
                 if logging:
                     stats['terms']['geo'].append(float(terms[0]))
-                loss = loss + a.geo_weight * terms[0]
+                loss = loss + args.geo_weight * terms[0]
                 if (
-                    a.stop == 'agreement' or (a.self_prior == 'agreement' and self_at is None)
-                ) and step >= a.densify_until:
+                    args.stop == 'agreement' or (args.self_prior == 'agreement' and self_at is None)
+                ) and step >= args.densify_until:
                     stop_losses.append(terms[0].detach())
                 if terms[1] is not None:
                     if logging:
                         stats['terms']['ncc'].append(float(terms[1]))
-                    loss = loss + a.ncc_weight * terms[1]
-        if (a.stop != 'fixed' or (a.self_prior == 'agreement' and self_at is None)) and step >= a.densify_until:
+                    loss = loss + args.ncc_weight * terms[1]
+        if (
+            args.stop != 'fixed' or (args.self_prior == 'agreement' and self_at is None)
+        ) and step >= args.densify_until:
             stop_steps += 1
             if stop_steps == len(train):  # one pass over the training views
                 current = torch.stack(stop_losses).float() if stop_losses else torch.zeros(0)
                 stop_losses, stop_steps = [], 0
-                if a.stop in ('heldout', 'watch'):
+                if args.stop in ('heldout', 'watch'):
                     current = held_out_errors(gaussians, views, sorted(held_out))
                     heldout_curve.append({'step': step + 1, 'error': float(current.mean())})
                 if (
-                    a.self_prior == 'agreement'
+                    args.self_prior == 'agreement'
                     and self_at is None
-                    and a.stop in ('fixed', 'agreement')
+                    and args.stop in ('fixed', 'agreement')
                     and stop_last is not None
                     and fit_settled(stop_last, current)
                     and priors is not None
@@ -2719,24 +2746,24 @@ def main() -> None:
                         flush=True,
                     )
                 if (
-                    a.stop in ('agreement', 'heldout')
+                    args.stop in ('agreement', 'heldout')
                     and stop_last is not None
-                    and (paired_settled if a.stop == 'heldout' else fit_settled)(stop_last, current)
+                    and (paired_settled if args.stop == 'heldout' else fit_settled)(stop_last, current)
                 ):
                     stopped_at, stop_now = step + 1, True
                     print(
-                        f'{"held-out photos" if a.stop == "heldout" else "cross-view agreement"} stopped improving at {stopped_at}: training ends',
+                        f'{"held-out photos" if args.stop == "heldout" else "cross-view agreement"} stopped improving at {stopped_at}: training ends',
                         flush=True,
                     )
                 stop_last = current
-        if a.log_every and (step + 1) % a.log_every == 0:
-            mean = lambda x: float(np.mean(x[-a.log_every :])) if x else float('nan')
+        if args.log_every and (step + 1) % args.log_every == 0:
+            mean = lambda x: float(np.mean(x[-args.log_every :])) if x else float('nan')
             t = stats['terms']
             print(
                 f"step {step + 1}: rgb {mean(t['rgb']):.4f} normal {mean(t['normal']):.4f} "
                 f"geo {mean(t['geo']):.4f} ncc {mean(t['ncc']):.4f} | multi-view active {stats['active']}/{stats['steps']}, "
                 f"samples used {stats['used'] / max(stats['sampled'], 1):.0%}, round-trip median "
-                f"{np.nanmedian(stats['error_median'][-a.log_every :]) if stats['error_median'] else float('nan'):.2f} px, "
+                f"{np.nanmedian(stats['error_median'][-args.log_every :]) if stats['error_median'] else float('nan'):.2f} px, "
                 f"opacity mean {float(torch.sigmoid(gaussians.opacities).mean()):.2f}, "
                 f"{len(gaussians.means):,} Gaussians",
                 flush=True,
@@ -2757,7 +2784,7 @@ def main() -> None:
             with torch.no_grad():
                 grad = out['gradient'].grad[0].clone()
                 if (
-                    a.densify_all_losses
+                    args.densify_all_losses
                     and out.get('geometry_gradient') is not None
                     and out['geometry_gradient'].grad is not None
                 ):
@@ -2773,10 +2800,10 @@ def main() -> None:
                     absolute[:, 0] *= views.width / 2
                     absolute[:, 1] *= views.height / 2
                     accum_abs[seen] += absolute.norm(dim=-1)[seen]
-                if a.max_screen_size or a.abs_split_pixels:
+                if args.max_screen_size or args.abs_split_pixels:
                     extent = radii.max(-1).values if radii.dim() == 2 else radii
                     biggest = torch.maximum(biggest, extent.float())
-        if a.selective_adam:
+        if args.selective_adam:
             moved = torch.zeros(len(gaussians.means), dtype=torch.bool, device=gaussians.means.device)
             for group in optimiser.param_groups:
                 g = group['params'][0].grad
@@ -2792,32 +2819,32 @@ def main() -> None:
             exposure_optimiser.step()
         if vignette_optimiser is not None and vignette.grad is not None:
             vignette_optimiser.step()
-        if appearance_optimiser is not None and step >= a.exposure_from:
+        if appearance_optimiser is not None and step >= args.exposure_from:
             appearance_optimiser.step()
         if pose_optimiser is not None and pose_delta.grad is not None:
             pose_optimiser.step()
         if pose_delta is not None:
             views.viewmats = views.viewmats.detach()  # trimming and densification read poses without the graph
-        if a.trim_every and (step + 1) % a.trim_every == 0 and step + 1 < a.iterations:
-            grown['trimmed'] = grown.get('trimmed', 0) + trim(gaussians, optimiser, views, a.trim_views)
+        if args.trim_every and (step + 1) % args.trim_every == 0 and step + 1 < args.iterations:
+            grown['trimmed'] = grown.get('trimmed', 0) + trim(gaussians, optimiser, views, args.trim_views)
             accum = torch.zeros(len(gaussians.means), device=device)
             count = torch.zeros_like(accum)
             accum_abs, biggest = torch.zeros_like(accum), torch.zeros_like(accum)
-        if densifying and (step + 1) % a.densify_every == 0:
+        if densifying and (step + 1) % args.densify_every == 0:
             # As PGSR / 3DGS: screen-size pruning only once the first opacity reset has happened.
-            past_reset = a.opacity_reset_every and step + 1 > a.opacity_reset_every
+            past_reset = args.opacity_reset_every and step + 1 > args.opacity_reset_every
             counts = densify(
                 gaussians,
                 optimiser,
                 accum / count.clamp(min=1),
-                a.grad_threshold,
-                a.split_size * views.radius,
-                a.min_opacity,
+                args.grad_threshold,
+                args.split_size * views.radius,
+                args.min_opacity,
                 accum_abs / count.clamp(min=1),
-                a.abs_grad_threshold,
-                biggest > a.max_screen_size if (a.max_screen_size and past_reset) else None,
-                biggest > a.abs_split_pixels if a.abs_split_pixels else None,
-                a.world_prune * views.radius,
+                args.abs_grad_threshold,
+                biggest > args.max_screen_size if (args.max_screen_size and past_reset) else None,
+                biggest > args.abs_split_pixels if args.abs_split_pixels else None,
+                args.world_prune * views.radius,
             )
             grown['split'] += counts[0]
             grown['cloned'] += counts[1]
@@ -2825,38 +2852,38 @@ def main() -> None:
             accum = torch.zeros(len(gaussians.means), device=device)
             count = torch.zeros_like(accum)
             accum_abs, biggest = torch.zeros_like(accum), torch.zeros_like(accum)
-        if densifying and a.opacity_reset_every and (step + 1) % a.opacity_reset_every == 0:
+        if densifying and args.opacity_reset_every and (step + 1) % args.opacity_reset_every == 0:
             reset_opacity(gaussians, optimiser)
             grown['opacity_resets'] += 1
         if step + 1 in snapshot_steps:
-            export_snapshot(gaussians, views, a.output_dir / 'snapshots' / f'{step + 1:06d}')
+            export_snapshot(gaussians, views, args.output_dir / 'snapshots' / f'{step + 1:06d}')
     if profiler is not None:  # the window ran past the last step: write what was recorded
         torch.cuda.synchronize()
         profiler.__exit__(None, None, None)
-        a.output_dir.mkdir(parents=True, exist_ok=True)
-        (a.output_dir / 'profile.txt').write_text(
-            f'steps {window[0]}-{a.iterations}\n\nby GPU time\n'
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        (args.output_dir / 'profile.txt').write_text(
+            f'steps {window[0]}-{args.iterations}\n\nby GPU time\n'
             + profiler.key_averages().table(sort_by='cuda_time_total', row_limit=40)
             + '\n'
         )
     trained = time.time() - started - setup
-    a.output_dir.mkdir(parents=True, exist_ok=True)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     pose_report = None
     if pose_delta is not None:
         with torch.no_grad():
             views.viewmats = refined_viewmats(base_viewmats, pose_delta, views.radius)
             final = views.viewmats.cpu().numpy().astype(np.float64)
             before = base_viewmats.cpu().numpy().astype(np.float64)
-        trajectory = a.trajectory or a.model.parent / 'export/trajectory.csv'
-        write_refined_cameras(a.model, trajectory, views.numbers, final, a.output_dir / 'poses')
+        trajectory = args.trajectory or args.model.parent / 'export/trajectory.csv'
+        write_refined_cameras(args.model, trajectory, views.numbers, final, args.output_dir / 'poses')
         centre = lambda m: -np.einsum('nji,nj->ni', m[:, :3, :3], m[:, :3, 3])
         moved = np.linalg.norm(centre(final) - centre(before), axis=1)
         turned = np.degrees(
             np.arccos(np.clip((np.einsum('nij,nij->n', final[:, :3, :3], before[:, :3, :3]) - 1) / 2, -1, 1))
         )
         pose_report = {
-            'from': a.pose_from,
-            'lr': a.pose_lr,
+            'from': args.pose_from,
+            'lr': args.pose_lr,
             'centre_shift_median': float(np.median(moved)),
             'centre_shift_max': float(moved.max()),
             'rotation_deg_median': float(np.median(turned)),
@@ -2868,19 +2895,19 @@ def main() -> None:
     with torch.no_grad():
         for index, number in enumerate(views.numbers):
             depth = gaussians.depth_only(views, index, export=True)
-            np.save(a.output_dir / f'{number:08d}_grounded.npy', depth.cpu().numpy().astype(np.float32))
-        if a.export_also is not None and hasattr(gaussians, 'export'):
+            np.save(args.output_dir / f'{number:08d}_grounded.npy', depth.cpu().numpy().astype(np.float32))
+        if args.export_also is not None and hasattr(gaussians, 'export'):
             # the same Gaussians' depth in the other export mode (2026-11-12): compares median and expected depth with
             # no training noise between them
-            gaussians.export = 'median' if a.export == 'expected' else 'expected'
-            a.export_also.mkdir(parents=True, exist_ok=True)
+            gaussians.export = 'median' if args.export == 'expected' else 'expected'
+            args.export_also.mkdir(parents=True, exist_ok=True)
             for index, number in enumerate(views.numbers):
                 depth = gaussians.depth_only(views, index, export=True)
-                np.save(a.export_also / f'{number:08d}_grounded.npy', depth.cpu().numpy().astype(np.float32))
-            gaussians.export = a.export
-    if a.export_gaussians is not None:
-        save_gaussians(gaussians, a.export_gaussians)
-    if a.novel_views:
+                np.save(args.export_also / f'{number:08d}_grounded.npy', depth.cpu().numpy().astype(np.float32))
+            gaussians.export = args.export
+    if args.export_gaussians is not None:
+        save_gaussians(gaussians, args.export_gaussians)
+    if args.novel_views:
         mats, Ks, pairs = between_cameras(views, train)
         novel = CameraSet(
             torch.tensor(mats, dtype=torch.float32, device=device),
@@ -2888,28 +2915,28 @@ def main() -> None:
             views.width,
             views.height,
         )
-        (a.output_dir / 'novel').mkdir(exist_ok=True)
-        np.savez(a.output_dir / 'novel/cameras.npz', viewmats=mats, K=Ks, pairs=np.array(pairs))
+        (args.output_dir / 'novel').mkdir(exist_ok=True)
+        np.savez(args.output_dir / 'novel/cameras.npz', viewmats=mats, K=Ks, pairs=np.array(pairs))
         with torch.no_grad():
             for k in range(len(mats)):
                 colors, alphas, *_, median, _ = gaussians.render(novel, [k], mode='RGB+ED')
                 depth = torch.where(alphas[0, ..., 0] > 0.5, median[0, ..., 0], torch.zeros_like(median[0, ..., 0]))
                 np.save(
-                    a.output_dir / f'novel/{k:05d}_render.npy',
+                    args.output_dir / f'novel/{k:05d}_render.npy',
                     colors[0, ..., :3].clamp(0, 1).cpu().numpy().astype(np.float16),
                 )
-                np.save(a.output_dir / f'novel/{k:05d}_depth.npy', depth.cpu().numpy().astype(np.float32))
+                np.save(args.output_dir / f'novel/{k:05d}_depth.npy', depth.cpu().numpy().astype(np.float32))
     if held_out:
         harm = held_out_harm(gaussians, views, sorted(held_out))
         np.savez(
-            a.output_dir / 'held_out.npz',
+            args.output_dir / 'held_out.npz',
             means=gaussians.means.detach().cpu().numpy(),
             harm=harm,
             frames=np.array([views.numbers[i] for i in sorted(held_out)]),
         )
         # Each held-out photo as the fit renders it, matched to the photo's exposure: where the geometry is wrong,
         # a view the fit never saw shows it (held_out/<frame>_render.npy, (H, W, 3) in [0, 1]).
-        (a.output_dir / 'held_out').mkdir(exist_ok=True)
+        (args.output_dir / 'held_out').mkdir(exist_ok=True)
         with torch.no_grad():
             for index in sorted(held_out):
                 image, target = gaussians(views, index)['image'], views.images[index]
@@ -2917,58 +2944,58 @@ def main() -> None:
                 gain = ((x - x.mean()) * (y - y.mean())).sum() / ((x - x.mean()) ** 2).sum().clamp(min=1e-8)
                 matched = (gain * image + y.mean() - gain * x.mean()).clamp(0, 1)
                 np.save(
-                    a.output_dir / 'held_out' / f'{views.numbers[index]:08d}_render.npy',
+                    args.output_dir / 'held_out' / f'{views.numbers[index]:08d}_render.npy',
                     matched.permute(1, 2, 0).cpu().numpy().astype(np.float16),
                 )
-    if a.export_labels is not None:
-        if a.label_solver == 'closed-form':
-            solved = solve_labels(gaussians, views, a.label_bias)
+    if args.export_labels is not None:
+        if args.label_solver == 'closed-form':
+            solved = solve_labels(gaussians, views, args.label_bias)
             probability = solved.detach().cpu().numpy()
         else:
             with torch.no_grad():
                 probability = torch.sigmoid(gaussians.labels[:, 0]).cpu().numpy()
-        a.export_labels.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(a.export_labels, means=gaussians.means.detach().cpu().numpy(), foreground=probability)
+        args.export_labels.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(args.export_labels, means=gaussians.means.detach().cpu().numpy(), foreground=probability)
         print(
             f'Labels: {float((probability > 0.5).mean()) * 100:.1f}% of {len(probability):,} '
-            f'Gaussians foreground -> {a.export_labels}'
+            f'Gaussians foreground -> {args.export_labels}'
         )
     summary = {
         'method': 'planar Gaussian refinement (PGSR-style losses, gsplat 2DGS rasteriser)',
         'gaussians': len(xyz),
         'final_gaussians': len(gaussians.means),
         'densification': grown,
-        'mip_filter': a.mip_filter,
-        'ray_colour': a.ray_colour,
-        'pca_weight': a.pca_weight,
+        'mip_filter': args.mip_filter,
+        'ray_colour': args.ray_colour,
+        'pca_weight': args.pca_weight,
         'pca_log': pca_log,
-        'appearance': a.appearance,
+        'appearance': args.appearance,
         'snapshots': sorted(snapshot_steps),
-        'priors': [list(x) for x in a.prior] if priors is not None else [],
-        'prior_weight': a.prior_weight,
-        'prior_static': a.prior_static,
-        'prior_judge': a.prior_judge,
-        'prior_precision': a.prior_precision,
-        'fit_veto': a.fit_veto,
-        'prior_combine': a.prior_combine,
-        'prior_noveto': a.prior_noveto,
-        'anchor_share': a.anchor_share,
+        'priors': [list(x) for x in args.prior] if priors is not None else [],
+        'prior_weight': args.prior_weight,
+        'prior_static': args.prior_static,
+        'prior_judge': args.prior_judge,
+        'prior_precision': args.prior_precision,
+        'fit_veto': args.fit_veto,
+        'prior_combine': args.prior_combine,
+        'prior_noveto': args.prior_noveto,
+        'anchor_share': args.anchor_share,
         'anchor_scale': anchor_scale,
         'anchor_log': anchor_log[-5:],
-        'vignette': a.vignette,
-        'edge_weight': a.edge_weight,
+        'vignette': args.vignette,
+        'edge_weight': args.edge_weight,
         'vignette_learned': [float(x) for x in vignette.detach().cpu()] if vignette is not None else None,
         'ring_weight': [round(float(x), 3) for x in ring_weight.cpu()],
         'ring_error': [round(float(x), 4) for x in ring_error.cpu()],
-        'photo_descriptor': a.photo_descriptor,
+        'photo_descriptor': args.photo_descriptor,
         'photometric_judge': priors.photo_report if priors else None,
-        'prior_segments': str(a.prior_segments) if a.prior_segments else None,
+        'prior_segments': str(args.prior_segments) if args.prior_segments else None,
         'priors_aligned': priors.aligned if priors is not None else 0,
-        'prior_realign': a.prior_realign,
+        'prior_realign': args.prior_realign,
         'point_trust': trust_log,
         'rejudge': rejudge_log,
-        'rejudge_every': a.rejudge_every,
-        'membrane_gaps': a.membrane_gaps,
+        'rejudge_every': args.rejudge_every,
+        'membrane_gaps': args.membrane_gaps,
         'object_gates': (
             {f'{priors.names[s_]}:{oid}': round(g, 3) for (s_, oid), g in priors.object_gates.items()}
             if priors is not None
@@ -2979,30 +3006,30 @@ def main() -> None:
         }
         if priors is not None
         else {},
-        'multiview_from': a.multiview_from,
+        'multiview_from': args.multiview_from,
         'multiview_settled_at': settled_at,
-        'iterations': a.iterations,
-        'stop': a.stop,
+        'iterations': args.iterations,
+        'stop': args.stop,
         'stopped_at': stopped_at,
-        'self_prior': a.self_prior,
+        'self_prior': args.self_prior,
         'self_prior_at': self_at,
         'self_prior_share': self_share,
         'heldout_curve': heldout_curve,
         'setup_s': setup,
         'train_s': trained,
         'export_s': time.time() - started - setup - trained,
-        'weights': {'normal': a.normal_weight, 'geometric': a.geo_weight, 'ncc': a.ncc_weight},
+        'weights': {'normal': args.normal_weight, 'geometric': args.geo_weight, 'ncc': args.ncc_weight},
         'frames': len(views.numbers),
         'poses': pose_report,
         'exposure': None
         if exposure is None
         else {
-            'from': a.exposure_from,
+            'from': args.exposure_from,
             'gain_range': [float(torch.exp(exposure[:, 0]).min()), float(torch.exp(exposure[:, 0]).max())],
             'offset_range': [float(exposure[:, 1].min()), float(exposure[:, 1].max())],
         },
     }
-    (a.output_dir / 'hybrid_depth.json').write_text(json.dumps(summary, indent=2) + '\n')
+    (args.output_dir / 'hybrid_depth.json').write_text(json.dumps(summary, indent=2) + '\n')
     print(json.dumps(summary, indent=2))
 
 

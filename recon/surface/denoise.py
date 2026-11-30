@@ -224,21 +224,21 @@ def _denoise(vertices, faces, spatial, range_, normal_iterations, vertex_iterati
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mesh', type=Path)
-    p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--spatial', type=float, default=1.0, help='Spatial scale, in mean edge lengths')
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('mesh', type=Path)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--spatial', type=float, default=1.0, help='Spatial scale, in mean edge lengths')
     # Chosen by eye on jeep's hood and convertible's cockpit: 0.35 with 10 / 20 iterations merged the hood's studs
     # into ridges, because a reconstructed stud is a low bump the size of the noise; these keep them as bumps.
-    p.add_argument('--range', type=float, default=0.2, help='Normal-difference scale; smaller keeps more creases')
-    p.add_argument('--normal-iterations', type=int, default=4)
-    p.add_argument('--vertex-iterations', type=int, default=10)
-    a = p.parse_args()
+    parser.add_argument('--range', type=float, default=0.2, help='Normal-difference scale; smaller keeps more creases')
+    parser.add_argument('--normal-iterations', type=int, default=4)
+    parser.add_argument('--vertex-iterations', type=int, default=10)
+    args = parser.parse_args()
     # Each array is dropped once used (Meetingroom, 250M faces, was killed at the 46 GB cap writing its result,
     # 2026-11-26): the source normals are never read, and the normals mesh keeps no triangle normals.
-    arrays = read_ply_arrays(a.mesh)
+    arrays = read_ply_arrays(args.mesh)
     if arrays is None:
-        mesh = o3d.io.read_triangle_mesh(str(a.mesh))
+        mesh = o3d.io.read_triangle_mesh(str(args.mesh))
         arrays = {'vertices': np.asarray(mesh.vertices), 'triangles': np.asarray(mesh.triangles)}
         if mesh.has_vertex_colors():
             arrays['colors'] = np.asarray(mesh.vertex_colors)
@@ -247,7 +247,7 @@ def main() -> None:
     colours = arrays['colors'] if 'colors' in arrays else np.full((len(vertices), 3), 0.7)
     del arrays
     with spinner(f'Denoising {len(faces):,} faces'):
-        out, faces = denoise(vertices, faces, a.spatial, a.range, a.normal_iterations, a.vertex_iterations)
+        out, faces = denoise(vertices, faces, args.spatial, args.range, args.normal_iterations, args.vertex_iterations)
     moved = np.linalg.norm(out - vertices, axis=1)
     moved_median, moved_p99 = float(np.median(moved)), float(np.percentile(moved, 99))
     del moved, vertices
@@ -255,15 +255,15 @@ def main() -> None:
     result = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(out), o3d.utility.Vector3iVector(faces))
     result.compute_vertex_normals()
     result.triangle_normals = o3d.utility.Vector3dVector()
-    write_ply(a.output, out, colours, np.asarray(result.vertex_normals), faces)
-    a.output.with_suffix('.json').write_text(
+    write_ply(args.output, out, colours, np.asarray(result.vertex_normals), faces)
+    args.output.with_suffix('.json').write_text(
         json.dumps(
             {
                 'method': 'bilateral normal filtering (Zheng et al. 2011) + vertex update (Sun et al. 2007)',
-                'spatial': a.spatial,
-                'range': a.range,
-                'normal_iterations': a.normal_iterations,
-                'vertex_iterations': a.vertex_iterations,
+                'spatial': args.spatial,
+                'range': args.range,
+                'normal_iterations': args.normal_iterations,
+                'vertex_iterations': args.vertex_iterations,
                 'faces': int(len(faces)),
                 'device': last_device,
                 'moved_median': moved_median,

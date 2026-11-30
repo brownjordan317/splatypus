@@ -36,18 +36,18 @@ def stages(timing: Path) -> list[tuple[str, float, float]]:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('sweeps', type=Path, nargs='+')
-    p.add_argument('--gpu-log', type=Path)
-    p.add_argument('--output', type=Path)
-    a = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sweeps', type=Path, nargs='+')
+    parser.add_argument('--gpu-log', type=Path)
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
     samples = None
-    if a.gpu_log and a.gpu_log.is_file():
-        samples = np.loadtxt(a.gpu_log, ndmin=2)
+    if args.gpu_log and args.gpu_log.is_file():
+        samples = np.loadtxt(args.gpu_log, ndmin=2)
         samples = samples[np.argsort(samples[:, 0])]
         idle = float(samples[:, 1].min())
     durations, peaks, totals = defaultdict(list), defaultdict(list), []
-    for sweep in a.sweeps:
+    for sweep in args.sweeps:
         for timing in sorted(sweep.glob('*/timing.log')):
             run = stages(timing)
             if not run:
@@ -68,7 +68,10 @@ def main() -> None:
                     peaks[label].append(per_peak[label])
     order = list(
         dict.fromkeys(
-            label for sweep in a.sweeps for timing in sorted(sweep.glob('*/timing.log')) for label, *_ in stages(timing)
+            label
+            for sweep in args.sweeps
+            for timing in sorted(sweep.glob('*/timing.log'))
+            for label, *_ in stages(timing)
         )
     )
     lines = ['| Stage | Median s | Mean s | Share | Peak GPU GiB |', '|---|---|---|---|---|']
@@ -91,8 +94,8 @@ def main() -> None:
     if samples is not None:
         lines.append(f'Peak GPU memory above idle ({idle:.1f} GiB): {float(samples[:, 1].max()) - idle:.1f} GiB.')
     text = '\n'.join(lines) + '\n'
-    if a.output:
-        a.output.write_text(text)
+    if args.output:
+        args.output.write_text(text)
     print(text, end='')
 
 

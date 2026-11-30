@@ -89,10 +89,10 @@ def collect(extra: list[Path]) -> list[dict]:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--import', dest='extra', type=Path, nargs='*', default=[])
-    a = p.parse_args()
-    rows = collect(a.extra)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--import', dest='extra', type=Path, nargs='*', default=[])
+    args = parser.parse_args()
+    rows = collect(args.extra)
     with TABLE.open('w', newline='') as stream:
         writer = csv.DictWriter(stream, FIELDS, extrasaction='ignore')
         writer.writeheader()

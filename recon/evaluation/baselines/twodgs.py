@@ -170,35 +170,35 @@ def cull(mesh: o3d.geometry.TriangleMesh, model: Path, trajectory: Path, masks: 
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('source', type=Path, help='Finished run of ours (poses/sparse_txt, export, export_object)')
-    p.add_argument('--sequence', type=Path, required=True)
-    p.add_argument('--masks', type=Path, help='Default: sequence/masks')
-    p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--python', default=str(Path.home() / '.venvs/me566-2dgs/bin/python'))
-    p.add_argument('--repo', type=Path, default=Path('third_party/2d-gaussian-splatting'))
-    p.add_argument('--iterations', type=int, default=30000)
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('source', type=Path, help='Finished run of ours (poses/sparse_txt, export, export_object)')
+    parser.add_argument('--sequence', type=Path, required=True)
+    parser.add_argument('--masks', type=Path, help='Default: sequence/masks')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--python', default=str(Path.home() / '.venvs/me566-2dgs/bin/python'))
+    parser.add_argument('--repo', type=Path, default=Path('third_party/2d-gaussian-splatting'))
+    parser.add_argument('--iterations', type=int, default=30000)
+    parser.add_argument(
         '--init-points',
         type=Path,
         nargs='+',
         default=[],
         help='Start from these point clouds (e.g. RUN/points/{object,scene}.ply) instead of the SfM points',
     )
-    p.add_argument(
+    parser.add_argument(
         '--train-args', default='', help="Extra train.py options as one string, e.g. '--opacity_reset_interval 100000'"
     )
-    a = p.parse_args()
-    workspace = a.output / '2dgs'
-    center, radius, depth_trunc = write_workspace(a.source, a.sequence, workspace, a.init_points)
-    repo = a.repo.resolve()
+    args = parser.parse_args()
+    workspace = args.output / '2dgs'
+    center, radius, depth_trunc = write_workspace(args.source, args.sequence, workspace, args.init_points)
+    repo = args.repo.resolve()
     started = time.time()
-    trained_model = workspace / f'model/point_cloud/iteration_{a.iterations}/point_cloud.ply'
+    trained_model = workspace / f'model/point_cloud/iteration_{args.iterations}/point_cloud.ply'
     reused = trained_model.is_file()  # resume after a meshing failure
     if not reused:
         subprocess.run(
             [
-                a.python,
+                args.python,
                 'train.py',
                 '-s',
                 str(workspace.resolve()),
@@ -214,10 +214,10 @@ def main() -> None:
                 '--lambda_dist',
                 '1000',
                 '--iterations',
-                str(a.iterations),
+                str(args.iterations),
                 '--save_iterations',
-                str(a.iterations),
-                *a.train_args.split(),
+                str(args.iterations),
+                *args.train_args.split(),
             ],
             cwd=repo,
             check=True,
@@ -225,10 +225,10 @@ def main() -> None:
     trained = time.time()
     subprocess.run(
         [
-            a.python,
+            args.python,
             'render.py',
             '--iteration',
-            str(a.iterations),
+            str(args.iterations),
             '-s',
             str(workspace.resolve()),
             '-m',
@@ -251,19 +251,22 @@ def main() -> None:
         check=True,
     )
     meshed = time.time()
-    mesh = o3d.io.read_triangle_mesh(str(workspace / f'model/train/ours_{a.iterations}/fuse_post.ply'))
+    mesh = o3d.io.read_triangle_mesh(str(workspace / f'model/train/ours_{args.iterations}/fuse_post.ply'))
     mesh.vertices = o3d.utility.Vector3dVector(np.asarray(mesh.vertices) * radius + center)
     mesh = cull(
-        mesh, a.source / 'poses/sparse_txt', a.source / 'poses/export/trajectory.csv', a.masks or a.sequence / 'masks'
+        mesh,
+        args.source / 'poses/sparse_txt',
+        args.source / 'poses/export/trajectory.csv',
+        args.masks or args.sequence / 'masks',
     )
-    (a.output / 'mesh').mkdir(parents=True, exist_ok=True)
-    o3d.io.write_triangle_mesh(str(a.output / 'mesh/object.ply'), mesh)
-    shutil.copytree(a.source / 'poses/export', a.output / 'poses/export', dirs_exist_ok=True)
+    (args.output / 'mesh').mkdir(parents=True, exist_ok=True)
+    o3d.io.write_triangle_mesh(str(args.output / 'mesh/object.ply'), mesh)
+    shutil.copytree(args.source / 'poses/export', args.output / 'poses/export', dirs_exist_ok=True)
     report = {
-        'source': str(a.source),
-        'init_points': [str(path) for path in a.init_points],
-        'iterations': a.iterations,
-        'train_args': a.train_args,
+        'source': str(args.source),
+        'init_points': [str(path) for path in args.init_points],
+        'iterations': args.iterations,
+        'train_args': args.train_args,
         'train_s': trained - started if not reused else None,
         'reused_model': reused,
         'mesh_s': meshed - trained,
@@ -272,7 +275,7 @@ def main() -> None:
         'depth_trunc': depth_trunc,
         'faces': len(mesh.triangles),
     }
-    (a.output / 'twodgs.json').write_text(json.dumps(report, indent=2) + '\n')
+    (args.output / 'twodgs.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
 
 

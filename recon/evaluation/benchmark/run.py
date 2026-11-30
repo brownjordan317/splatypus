@@ -157,30 +157,30 @@ def dashboard(scenes: list[Scene], progress: Progress) -> Group:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--root', type=Path, required=True, help='Benchmark output folder')
-    p.add_argument('--scenes', nargs='+', required=True)
-    p.add_argument('--seq-root', type=Path, required=True)
-    p.add_argument('--jobs', type=int, default=2)
-    p.add_argument('--dtu', action='store_true', help='Score with DTU chamfer instead')
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, required=True, help='Benchmark output folder')
+    parser.add_argument('--scenes', nargs='+', required=True)
+    parser.add_argument('--seq-root', type=Path, required=True)
+    parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--dtu', action='store_true', help='Score with DTU chamfer instead')
+    parser.add_argument(
         '--scores-only',
         action='store_true',
         help='Build only what scoring needs (no texture, point clouds or scene mesh)',
     )
-    p.add_argument(
+    parser.add_argument(
         '--depth-batch',
         action=argparse.BooleanOptionalAction,
         default=True,
         help='Run all scenes\' depth models in one process first, each model loaded once '
         '(recon.depth.batch); off runs them inside each scene\'s pipeline',
     )
-    p.add_argument('make_vars', nargs='*', help='Extra NAME=value settings passed to make')
-    a = p.parse_args()
-    a.root.mkdir(parents=True, exist_ok=True)
-    make_vars = [*a.make_vars, f'SEQ_ROOT={a.seq_root}']
-    evaluation = [['evaluate-dtu']] if a.dtu else [['evaluate']]
-    scenes = [Scene(name) for name in a.scenes]
+    parser.add_argument('make_vars', nargs='*', help='Extra NAME=value settings passed to make')
+    args = parser.parse_args()
+    args.root.mkdir(parents=True, exist_ok=True)
+    make_vars = [*args.make_vars, f'SEQ_ROOT={args.seq_root}']
+    evaluation = [['evaluate-dtu']] if args.dtu else [['evaluate']]
+    scenes = [Scene(name) for name in args.scenes]
     console = Console()
     progress = Progress(
         TextColumn('[bold]Benchmark'), BarColumn(), MofNCompleteColumn(), TimeElapsedColumn(), console=console
@@ -188,8 +188,8 @@ def main() -> None:
     task = progress.add_task('scenes', total=len(scenes))
 
     def work(scene: Scene) -> None:
-        masks = f'MASKS={a.seq_root / scene.name / "masks"}'
-        run_scene(scene, a.root, [*make_vars, masks], evaluation, a.scores_only, append=a.depth_batch)
+        masks = f'MASKS={args.seq_root / scene.name / "masks"}'
+        run_scene(scene, args.root, [*make_vars, masks], evaluation, args.scores_only, append=args.depth_batch)
         progress.advance(task)
 
     with Live(dashboard(scenes, progress), console=console, refresh_per_second=2) as live:
@@ -202,25 +202,25 @@ def main() -> None:
 
         updater = threading.Thread(target=refresh, daemon=True)
         updater.start()
-        if a.depth_batch:
-            batch_depth(scenes, a.root, make_vars, a.seq_root, a.jobs)
-        with ThreadPoolExecutor(max(1, a.jobs)) as pool:
+        if args.depth_batch:
+            batch_depth(scenes, args.root, make_vars, args.seq_root, args.jobs)
+        with ThreadPoolExecutor(max(1, args.jobs)) as pool:
             list(pool.map(work, scenes))
         stop.set()
         updater.join()
         live.update(dashboard(scenes, progress))
     console.print()
     failed = [scene.name for scene in scenes if scene.status != 'ok']
-    metrics = 'object_dtu' if a.dtu else 'object'
+    metrics = 'object_dtu' if args.dtu else 'object'
     subprocess.run(
-        [sys.executable, '-m', 'recon.evaluation.benchmark.summarize', str(a.root), '--metrics', metrics],
+        [sys.executable, '-m', 'recon.evaluation.benchmark.summarize', str(args.root), '--metrics', metrics],
         stdout=subprocess.DEVNULL,
         check=True,
     )
     console.rule('[bold]Results')
-    console.print(Markdown((a.root / f'summary_{metrics}.md').read_text()))
+    console.print(Markdown((args.root / f'summary_{metrics}.md').read_text()))
     if failed:
-        console.print(f'[bold red]Failed:[/] {", ".join(failed)} (see the .log files in {a.root})')
+        console.print(f'[bold red]Failed:[/] {", ".join(failed)} (see the .log files in {args.root})')
         sys.exit(1)
 
 

@@ -145,13 +145,13 @@ def preview(path: Path, output: Path, faces: int = 5_000_000) -> dict:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mesh', type=Path)
-    p.add_argument('--faces', type=int, default=5_000_000, help='Target face count of the copy (about)')
-    p.add_argument('--output', type=Path, help='Default: <mesh>_preview.ply beside it')
-    a = p.parse_args()
-    output = a.output or a.mesh.with_name(a.mesh.stem + '_preview.ply')
-    print(preview(a.mesh, output, a.faces))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('mesh', type=Path)
+    parser.add_argument('--faces', type=int, default=5_000_000, help='Target face count of the copy (about)')
+    parser.add_argument('--output', type=Path, help='Default: <mesh>_preview.ply beside it')
+    args = parser.parse_args()
+    output = args.output or args.mesh.with_name(args.mesh.stem + '_preview.ply')
+    print(preview(args.mesh, output, args.faces))
     print(output)
 
 

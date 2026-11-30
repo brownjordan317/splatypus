@@ -363,90 +363,90 @@ def resize_depth(depth: torch.Tensor, shape: tuple[int, int]) -> torch.Tensor:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('sequence', type=Path, help='Prepared sequence (frames/), unless --images is given')
-    p.add_argument('--model', type=Path, required=True, help='Registered model (sparse_txt)')
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sequence', type=Path, help='Prepared sequence (frames/), unless --images is given')
+    parser.add_argument('--model', type=Path, required=True, help='Registered model (sparse_txt)')
+    parser.add_argument(
         '--seeds',
         type=Path,
         nargs='+',
         required=True,
         help='Depth folders (<frame>_grounded.npy) that compete as starts',
     )
-    p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument(
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument(
         '--images',
         type=Path,
         help='Read these photos instead (for example the originals); depth comes back to the seeds\' grid',
     )
-    p.add_argument('--sources', type=int, default=6, help='Views a window is matched in; the best three count')
-    p.add_argument('--angle-band', type=float, nargs=2, default=(10.0, 35.0), metavar=('LOW', 'HIGH'))
-    p.add_argument(
+    parser.add_argument('--sources', type=int, default=6, help='Views a window is matched in; the best three count')
+    parser.add_argument('--angle-band', type=float, nargs=2, default=(10.0, 35.0), metavar=('LOW', 'HIGH'))
+    parser.add_argument(
         '--neighbour-select',
         choices=('band', 'covisible'),
         default='covisible',
         help='Sources by angle alone, or by angle among the frames sharing the most sparse points '
         '(as the Gaussian pass since 2026-11-15)',
     )
-    p.add_argument('--iterations', type=int, default=6)
-    p.add_argument(
+    parser.add_argument('--iterations', type=int, default=6)
+    parser.add_argument(
         '--carry-iterations', type=int, default=2, help='Iterations after neighbours\' results are carried in (0 = off)'
     )
-    p.add_argument(
+    parser.add_argument(
         '--distances', type=int, nargs='+', default=(1, 4, 16), help='How far planes travel, cycled through iterations'
     )
-    p.add_argument('--step', type=int, default=2, help='Pixels between window samples')
-    p.add_argument('--depth-noise', type=float, default=0.02, help='Relative depth nudge, halved each iteration')
-    p.add_argument('--normal-noise', type=float, default=0.3, help='Normal nudge, reduced each iteration')
-    p.add_argument('--max-cost', type=float, default=0.7, help='Pixels costing more are dropped')
-    p.add_argument('--min-agree', type=int, default=2, help='Other views that must agree for a pixel to be kept')
-    p.add_argument('--tolerance', type=float, default=0.01, help='Relative depth agreement between views')
-    p.add_argument('--seed', type=int, default=0)
-    p.add_argument(
+    parser.add_argument('--step', type=int, default=2, help='Pixels between window samples')
+    parser.add_argument('--depth-noise', type=float, default=0.02, help='Relative depth nudge, halved each iteration')
+    parser.add_argument('--normal-noise', type=float, default=0.3, help='Normal nudge, reduced each iteration')
+    parser.add_argument('--max-cost', type=float, default=0.7, help='Pixels costing more are dropped')
+    parser.add_argument('--min-agree', type=int, default=2, help='Other views that must agree for a pixel to be kept')
+    parser.add_argument('--tolerance', type=float, default=0.01, help='Relative depth agreement between views')
+    parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument(
         '--bilateral',
         type=float,
         default=0.0,
         help='Weight window samples by grey-level similarity to the centre '
         '(this sigma, in grey levels) and distance, as COLMAP does; 0 = equal weights',
     )
-    p.add_argument(
+    parser.add_argument(
         '--hold-out-every',
         type=int,
         default=0,
         help='Leave every Nth frame out, as the Gaussian pass does, so those photos can judge the result independently',
     )
-    p.add_argument('--hold-out-offset', type=int, default=4)
-    p.add_argument(
+    parser.add_argument('--hold-out-offset', type=int, default=4)
+    parser.add_argument(
         '--margin',
         type=float,
         default=0.0,
         help='A plane must beat the current one by this much to replace it: '
         'with many candidates and a noisy score, some wrong plane otherwise wins by chance',
     )
-    p.add_argument(
+    parser.add_argument(
         '--costs-of',
         type=Path,
         help='Also write the photo cost of this depth (<frame>_other_cost.npy) and of the '
         'result (<frame>_cost.npy) on the seeds\' grid, so another depth can be kept where the photos favour it',
     )
-    a = p.parse_args()
+    args = parser.parse_args()
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    torch.manual_seed(a.seed)
+    torch.manual_seed(args.seed)
     started = time.time()
-    intrinsics, _, frames = parse_model(a.model)
+    intrinsics, _, frames = parse_model(args.model)
     numbers = [f[0] for f in frames]
     Rn, tn = np.stack([f[1] for f in frames]), np.stack([f[2] for f in frames])
-    held_out = set(range(a.hold_out_offset, len(frames), a.hold_out_every)) if a.hold_out_every else set()
-    shared = covisibility(a.model, numbers) if a.neighbour_select == 'covisible' else None
-    near = neighbours(Rn, tn, a.sources + len(held_out), tuple(a.angle_band), shared)
-    near = [[j for j in others if j not in held_out][: a.sources] for others in near]
-    directory = a.images or a.sequence / 'frames'
+    held_out = set(range(args.hold_out_offset, len(frames), args.hold_out_every)) if args.hold_out_every else set()
+    shared = covisibility(args.model, numbers) if args.neighbour_select == 'covisible' else None
+    near = neighbours(Rn, tn, args.sources + len(held_out), tuple(args.angle_band), shared)
+    near = [[j for j in others if j not in held_out][: args.sources] for others in near]
+    directory = args.images or args.sequence / 'frames'
     files = {int(path.stem): path for path in directory.iterdir() if path.stem.isdigit()}
     gray = torch.stack(
         [torch.as_tensor(cv2.imread(str(files[n]), cv2.IMREAD_GRAYSCALE), dtype=torch.float32) for n in numbers]
     ).to(device)
     height, width = gray.shape[1:]
-    grid = np.load(a.seeds[0] / f'{numbers[0]:08d}_grounded.npy').shape
+    grid = np.load(args.seeds[0] / f'{numbers[0]:08d}_grounded.npy').shape
     scale = np.array([[width / grid[1], 0, 0], [0, height / grid[0], 0], [0, 0, 1.0]])
     Ks = []
     for n in numbers:
@@ -479,10 +479,12 @@ def main() -> None:
     def nudge(search: Search, iterations: int, offset_iteration: int = 0) -> None:
         for k in range(iterations):
             i = k + offset_iteration
-            search.iterate(a.distances[k % len(a.distances)], a.depth_noise * 0.5**i, a.normal_noise * 0.7**i)
+            search.iterate(
+                args.distances[k % len(args.distances)], args.depth_noise * 0.5**i, args.normal_noise * 0.7**i
+            )
 
     def result(search: Search) -> torch.Tensor:
-        return torch.where(search.cost <= a.max_cost, search.depth, torch.zeros_like(search.cost))
+        return torch.where(search.cost <= args.max_cost, search.depth, torch.zeros_like(search.cost))
 
     depths, planes = [], []
     with torch.inference_mode():
@@ -491,30 +493,36 @@ def main() -> None:
                 depths.append(torch.zeros(height, width))
                 planes.append(None)
                 continue
-            search = Search(gray[i], gray[near[i]].contiguous(), matrices[i], Ks[i], a.step, a.margin, a.bilateral)
-            for folder in a.seeds:
+            search = Search(
+                gray[i], gray[near[i]].contiguous(), matrices[i], Ks[i], args.step, args.margin, args.bilateral
+            )
+            for folder in args.seeds:
                 depth = seed_depth(folder, number)
                 if depth is not None:
                     search.offer_depth(depth, normals(depth, Ks[i]))
-            nudge(search, a.iterations)
+            nudge(search, args.iterations)
             depths.append(result(search).cpu())
             planes.append((search.normal.half().cpu(), search.offset.cpu(), search.cost.half().cpu()))
-            if a.costs_of:
-                a.output_dir.mkdir(parents=True, exist_ok=True)
-                other = seed_depth(a.costs_of, number)
-                judged = Search(gray[i], gray[near[i]].contiguous(), matrices[i], Ks[i], a.step, bilateral=a.bilateral)
+            if args.costs_of:
+                args.output_dir.mkdir(parents=True, exist_ok=True)
+                other = seed_depth(args.costs_of, number)
+                judged = Search(
+                    gray[i], gray[near[i]].contiguous(), matrices[i], Ks[i], args.step, bilateral=args.bilateral
+                )
                 judged.offer_depth(other, normals(other, Ks[i]))
                 for name, cost in (('other_cost', judged.cost), ('cost', search.cost)):
                     cost = F.interpolate(cost.clamp(max=2)[None, None], size=grid, mode='area')[0, 0]
-                    np.save(a.output_dir / f'{number:08d}_{name}.npy', cost.cpu().numpy().astype(np.float16))
+                    np.save(args.output_dir / f'{number:08d}_{name}.npy', cost.cpu().numpy().astype(np.float16))
         first_pass = time.time() - started
-        if a.carry_iterations:
+        if args.carry_iterations:
             updated = []
             for i, number in enumerate(bar(numbers, desc='Carrying across frames', unit='frame')):
                 if i in held_out:
                     updated.append(depths[i])
                     continue
-                search = Search(gray[i], gray[near[i]].contiguous(), matrices[i], Ks[i], a.step, a.margin, a.bilateral)
+                search = Search(
+                    gray[i], gray[near[i]].contiguous(), matrices[i], Ks[i], args.step, args.margin, args.bilateral
+                )
                 search.normal, search.offset, search.cost = (
                     planes[i][0].float().to(device),
                     planes[i][1].to(device),
@@ -523,33 +531,34 @@ def main() -> None:
                 for j in near[i]:
                     carried = carry(depths[j].to(device), Ks[j], poses[j], poses[i], Ks[i])
                     search.offer_depth(carried, search.normal)
-                nudge(search, a.carry_iterations, a.iterations - a.carry_iterations)
+                nudge(search, args.carry_iterations, args.iterations - args.carry_iterations)
                 updated.append(result(search).cpu())
             depths = updated
-        a.output_dir.mkdir(parents=True, exist_ok=True)
+        args.output_dir.mkdir(parents=True, exist_ok=True)
         kept = []
         for i, number in enumerate(bar(numbers, desc='Checking across views', unit='frame')):
             if i in held_out:
                 continue
             depth = depths[i].to(device)
             others = [depths[j].to(device) for j in near[i]]
-            count = agreement(depth, others, Ks[i], poses[i], [poses[j] for j in near[i]], a.tolerance)
-            depth = torch.where((count >= a.min_agree) & (depth > 0), depth, torch.zeros_like(depth))
+            count = agreement(depth, others, Ks[i], poses[i], [poses[j] for j in near[i]], args.tolerance)
+            depth = torch.where((count >= args.min_agree) & (depth > 0), depth, torch.zeros_like(depth))
             kept.append(float((depth > 0).float().mean()))
             np.save(
-                a.output_dir / f'{number:08d}_grounded.npy', resize_depth(depth, grid).cpu().numpy().astype(np.float32)
+                args.output_dir / f'{number:08d}_grounded.npy',
+                resize_depth(depth, grid).cpu().numpy().astype(np.float32),
             )
     summary = {
         'method': 'plane propagation from competing seeds',
-        'seeds': [str(s) for s in a.seeds],
+        'seeds': [str(s) for s in args.seeds],
         'frames': len(numbers),
         'size': [width, height],
         'seconds': time.time() - started,
         'first_pass_seconds': first_pass,
         'median_coverage': float(np.median(kept)),
-        'settings': {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(a).items() if k not in ('seeds',)},
+        'settings': {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items() if k not in ('seeds',)},
     }
-    (a.output_dir / 'candidate.json').write_text(json.dumps(summary, indent=2) + '\n')
+    (args.output_dir / 'candidate.json').write_text(json.dumps(summary, indent=2) + '\n')
     done(
         f"Plane search: {len(numbers)} frames in {summary['seconds']:.0f} s, median coverage {summary['median_coverage']:.0%}"
     )

@@ -224,57 +224,57 @@ def grid_points(low: np.ndarray, shape: np.ndarray, voxel: float, device: str) -
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('sequence', type=Path, help='Prepared sequence (masks/)')
-    p.add_argument('--mesh', type=Path, required=True, help='The finished open object mesh to close')
-    p.add_argument('--model', type=Path, required=True, help='COLMAP text model (sparse_txt)')
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--resolution', type=int, default=320, help='Voxels across the longest side')
-    p.add_argument('--pad', type=float, default=0.08, help='Fraction of the extent added as free space')
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sequence', type=Path, help='Prepared sequence (masks/)')
+    parser.add_argument('--mesh', type=Path, required=True, help='The finished open object mesh to close')
+    parser.add_argument('--model', type=Path, required=True, help='COLMAP text model (sparse_txt)')
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--resolution', type=int, default=320, help='Voxels across the longest side')
+    parser.add_argument('--pad', type=float, default=0.08, help='Fraction of the extent added as free space')
+    parser.add_argument(
         '--signed-distance',
         action=argparse.BooleanOptionalAction,
         default=True,
         help='Use the signed distance to the mesh (zero set on the triangles) rather than the '
         'winding-number indicator, whose level set sits up to half a voxel off',
     )
-    p.add_argument(
+    parser.add_argument(
         '--band',
         type=float,
         default=3.0,
         help='Signed distance clamped to this many voxels, so far-field values cannot bias it',
     )
-    p.add_argument(
+    parser.add_argument(
         '--require-interior',
         type=float,
         default=0.5,
         help='Refuse to close when the measured interior winding is below this, where the '
         'method degrades into a blob; 0 disables the check',
     )
-    p.add_argument(
+    parser.add_argument(
         '--threshold',
         type=float,
         default=0.5,
         help='Winding number counted as inside; below 0.5 closes larger openings more boldly',
     )
-    p.add_argument('--blur', type=float, default=0.6, help='Smoothing of the indicator, in voxels')
-    p.add_argument('--chunk', type=int, default=2_000_000, help='Winding-number query points per batch')
-    p.add_argument(
+    parser.add_argument('--blur', type=float, default=0.6, help='Smoothing of the indicator, in voxels')
+    parser.add_argument('--chunk', type=int, default=2_000_000, help='Winding-number query points per batch')
+    parser.add_argument(
         '--hull-clamp',
         action=argparse.BooleanOptionalAction,
         default=True,
         help='Keep the closure inside the silhouettes, so it cannot bulge through an opening',
     )
-    p.add_argument(
+    parser.add_argument(
         '--clean',
         action=argparse.BooleanOptionalAction,
         default=True,
         help='Merge duplicate and degenerate triangles after marching cubes',
     )
-    p.add_argument('--device', default='cuda')
-    a = p.parse_args()
-    return close_by_winding(a)
+    parser.add_argument('--device', default='cuda')
+    args = parser.parse_args()
+    return close_by_winding(args)
 
 
 if __name__ == '__main__':

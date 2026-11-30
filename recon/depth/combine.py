@@ -14,19 +14,19 @@ from recon.common.progress import bar, done
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--scene-depth-dir', type=Path, required=True)
-    p.add_argument('--object-depth-dir', type=Path, required=True)
-    p.add_argument('--masks-dir', type=Path, required=True)
-    p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--object-depth-kind', default='refined')
-    a = p.parse_args()
-    a.output_dir.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--scene-depth-dir', type=Path, required=True)
+    parser.add_argument('--object-depth-dir', type=Path, required=True)
+    parser.add_argument('--masks-dir', type=Path, required=True)
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--object-depth-kind', default='refined')
+    args = parser.parse_args()
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     records = []
-    for mask_path in bar(sorted(a.masks_dir.glob('*.png')), desc='Combining depth', unit='frame'):
+    for mask_path in bar(sorted(args.masks_dir.glob('*.png')), desc='Combining depth', unit='frame'):
         frame = mask_path.stem
-        scene_path = a.scene_depth_dir / f'{frame}_grounded.npy'
-        object_path = a.object_depth_dir / f'{frame}_{a.object_depth_kind}.npy'
+        scene_path = args.scene_depth_dir / f'{frame}_grounded.npy'
+        object_path = args.object_depth_dir / f'{frame}_{args.object_depth_kind}.npy'
         if not scene_path.is_file() or not object_path.is_file():
             continue  # unregistered, or rejected by the depth stage
         scene = np.load(scene_path, allow_pickle=False).astype('float32')
@@ -36,7 +36,7 @@ def main() -> None:
             raise ValueError(f'Depth/mask mismatch: {frame}')
         selected = (mask > 127) & np.isfinite(obj) & (obj > 0)
         combined = np.where(selected, obj, scene).astype('float32')
-        np.save(a.output_dir / f'{frame}_grounded.npy', combined)
+        np.save(args.output_dir / f'{frame}_grounded.npy', combined)
         records.append(
             {
                 'frame': frame,
@@ -47,16 +47,16 @@ def main() -> None:
             }
         )
     if not records:
-        p.error('No mask PNGs found')
+        parser.error('No mask PNGs found')
     summary = {
         'frames': len(records),
-        'scene_depth_dir': str(a.scene_depth_dir),
-        'object_depth_dir': str(a.object_depth_dir),
-        'masks_dir': str(a.masks_dir),
+        'scene_depth_dir': str(args.scene_depth_dir),
+        'object_depth_dir': str(args.object_depth_dir),
+        'masks_dir': str(args.masks_dir),
         'median_object_depth_change_map_units': float(np.median([x['median_object_depth_change'] for x in records])),
         'per_frame': records,
     }
-    (a.output_dir / 'hybrid_depth.json').write_text(json.dumps(summary, indent=2) + '\n')
+    (args.output_dir / 'hybrid_depth.json').write_text(json.dumps(summary, indent=2) + '\n')
     done(f"Combined depth: {summary['frames']} frames")
 
 

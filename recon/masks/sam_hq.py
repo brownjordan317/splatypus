@@ -63,29 +63,29 @@ def summarize(values: list[float]) -> dict[str, float]:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('sequence', type=Path, help='Sequence containing frames/ PNGs')
-    p.add_argument('--input-masks', type=Path, required=True)
-    p.add_argument('--output-masks', type=Path, required=True)
-    p.add_argument('--checkpoint', type=Path, required=True)
-    p.add_argument('--reference-masks', type=Path, help='Optional evaluation only')
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sequence', type=Path, help='Sequence containing frames/ PNGs')
+    parser.add_argument('--input-masks', type=Path, required=True)
+    parser.add_argument('--output-masks', type=Path, required=True)
+    parser.add_argument('--checkpoint', type=Path, required=True)
+    parser.add_argument('--reference-masks', type=Path, help='Optional evaluation only')
+    parser.add_argument(
         '--boundary-band',
         type=int,
         default=20,
         help='Maximum change distance in pixels from source boundary; 0 disables',
     )
-    p.add_argument('--box-pad', type=int, default=12)
-    p.add_argument(
+    parser.add_argument('--box-pad', type=int, default=12)
+    parser.add_argument(
         '--min-input-iou', type=float, default=0.85, help='Fallback to source mask if prediction differs too much'
     )
-    p.add_argument('--device', choices=('cuda', 'cpu'), default='cuda' if torch.cuda.is_available() else 'cpu')
-    p.add_argument('--limit', type=int, help='Process first N masks for a smoke run')
-    args = p.parse_args()
+    parser.add_argument('--device', choices=('cuda', 'cpu'), default='cuda' if torch.cuda.is_available() else 'cpu')
+    parser.add_argument('--limit', type=int, help='Process first N masks for a smoke run')
+    args = parser.parse_args()
     if not args.checkpoint.is_file():
-        p.error(f'Missing checkpoint: {args.checkpoint}')
+        parser.error(f'Missing checkpoint: {args.checkpoint}')
     if args.boundary_band < 0 or not 0 <= args.min_input_iou <= 1:
-        p.error('Invalid boundary band or minimum input IoU')
+        parser.error('Invalid boundary band or minimum input IoU')
     from segment_anything_hq import SamPredictor, sam_model_registry
 
     model = sam_model_registry['vit_b'](checkpoint=str(args.checkpoint))
@@ -94,7 +94,7 @@ def main() -> None:
     if args.limit is not None:
         files = files[: args.limit]
     if not files:
-        p.error(f'No PNG masks in {args.input_masks}')
+        parser.error(f'No PNG masks in {args.input_masks}')
     args.output_masks.mkdir(parents=True, exist_ok=True)
     records = []
     for path in files:

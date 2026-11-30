@@ -64,39 +64,39 @@ def consensus(own: torch.Tensor, samples: torch.Tensor, valid: torch.Tensor, qua
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('sequence', type=Path, help='Prepared sequence (frames/, masks/)')
-    p.add_argument('--model', type=Path, required=True, help='COLMAP text model (working-frame intrinsics)')
-    p.add_argument('--depth-dir', type=Path, required=True, help='Grounded depth to align frames with')
-    p.add_argument('--images', type=Path, help='Full-resolution photographs (numbered) to correct')
-    p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--neighbours', type=int, default=8)
-    p.add_argument('--quantile', type=float, default=0.5, help='Luminance quantile taken as the diffuse colour')
-    p.add_argument('--threshold', type=float, default=0.06, help='Excess brightness (0-1) counted as a highlight')
-    p.add_argument('--min-views', type=int, default=3)
-    p.add_argument('--occlusion', type=float, default=0.01, help='Relative depth gap that marks a view occluded')
-    p.add_argument('--feather', type=int, default=5, help='Pixels over which the correction fades out')
-    p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
-    a = p.parse_args()
-    device = a.device
-    intrinsics, _, frames = parse_model(a.model)
-    numbers = [n for n, *_ in frames if (a.depth_dir / f'{n:08d}_grounded.npy').is_file()]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sequence', type=Path, help='Prepared sequence (frames/, masks/)')
+    parser.add_argument('--model', type=Path, required=True, help='COLMAP text model (working-frame intrinsics)')
+    parser.add_argument('--depth-dir', type=Path, required=True, help='Grounded depth to align frames with')
+    parser.add_argument('--images', type=Path, help='Full-resolution photographs (numbered) to correct')
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--neighbours', type=int, default=8)
+    parser.add_argument('--quantile', type=float, default=0.5, help='Luminance quantile taken as the diffuse colour')
+    parser.add_argument('--threshold', type=float, default=0.06, help='Excess brightness (0-1) counted as a highlight')
+    parser.add_argument('--min-views', type=int, default=3)
+    parser.add_argument('--occlusion', type=float, default=0.01, help='Relative depth gap that marks a view occluded')
+    parser.add_argument('--feather', type=int, default=5, help='Pixels over which the correction fades out')
+    parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
+    args = parser.parse_args()
+    device = args.device
+    intrinsics, _, frames = parse_model(args.model)
+    numbers = [n for n, *_ in frames if (args.depth_dir / f'{n:08d}_grounded.npy').is_file()]
     poses = {n: (R, t) for n, R, t, _ in frames}
     centres = np.array([-poses[n][0].T @ poses[n][1] for n in numbers])
     axes = np.array([poses[n][0][2] for n in numbers])
-    near = neighbours(centres, axes, a.neighbours)
+    near = neighbours(centres, axes, args.neighbours)
     # Every frame is a neighbour of about --neighbours others, so each is read once and kept on the GPU
     # (half precision) rather than read again for every frame that looks at it.
     pool = ThreadPoolExecutor(8)
-    read = lambda n: cv2.cvtColor(cv2.imread(str(a.sequence / 'frames' / f'{n:08d}.png')), cv2.COLOR_BGR2RGB)
+    read = lambda n: cv2.cvtColor(cv2.imread(str(args.sequence / 'frames' / f'{n:08d}.png')), cv2.COLOR_BGR2RGB)
     frames_gpu = {n: torch.tensor(img, device=device).half() / 255 for n, img in zip(numbers, pool.map(read, numbers))}
     load = lambda n: frames_gpu[n].float()
     depth = {
         n: torch.tensor(d, dtype=torch.float32, device=device)
-        for n, d in zip(numbers, pool.map(lambda n: np.load(a.depth_dir / f'{n:08d}_grounded.npy'), numbers))
+        for n, d in zip(numbers, pool.map(lambda n: np.load(args.depth_dir / f'{n:08d}_grounded.npy'), numbers))
     }
-    full = {int(path.stem): path for path in a.images.iterdir() if path.stem.isdigit()} if a.images else {}
-    a.output_dir.mkdir(parents=True, exist_ok=True)
+    full = {int(path.stem): path for path in args.images.iterdir() if path.stem.isdigit()} if args.images else {}
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     # Full-resolution photographs are read ahead and written behind on worker threads, so disk overlaps the GPU.
     photos = {
         n: pool.submit(lambda path: cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB), full[n])
@@ -125,7 +125,7 @@ def main() -> None:
             vj = Kj[1, 1] * other[:, 1] / other[:, 2] + Kj[1, 2]
             inside = (other[:, 2] > 0) & (uj >= 0) & (uj <= width - 1) & (vj >= 0) & (vj <= height - 1)
             seen = depth[m][vj.round().long().clamp(0, height - 1), uj.round().long().clamp(0, width - 1)]
-            ok = inside & (seen > 0) & ((seen - other[:, 2]).abs() < a.occlusion * other[:, 2])
+            ok = inside & (seen > 0) & ((seen - other[:, 2]).abs() < args.occlusion * other[:, 2])
             grid = torch.stack([uj / (width - 1) * 2 - 1, vj / (height - 1) * 2 - 1], -1)[None, None]
             colour = F.grid_sample(load(m).permute(2, 0, 1)[None], grid, align_corners=True)[0, :, 0].T
             # Exposure drifts through a phone video: match this view to the frame on the pixels both see,
@@ -140,9 +140,9 @@ def main() -> None:
             samples.append((colour * gain).clamp(0, 1))
             valid.append(ok)
         if samples:
-            diffuse, count = consensus(own, torch.stack(samples), torch.stack(valid), a.quantile)
+            diffuse, count = consensus(own, torch.stack(samples), torch.stack(valid), args.quantile)
             excess = ((own - diffuse) * LUMA.to(own)).sum(-1)
-            highlight = (excess > a.threshold) & (count >= a.min_views + 0)
+            highlight = (excess > args.threshold) & (count >= args.min_views + 0)
         else:
             diffuse, highlight = own, torch.zeros(len(own), dtype=torch.bool, device=device)
         # The correction (consensus minus frame) on highlight pixels, feathered so it fades rather than steps.
@@ -150,12 +150,12 @@ def main() -> None:
         weight = torch.zeros(height, width, device=device)
         delta[v[highlight], u[highlight]] = diffuse[highlight] - own[highlight]
         weight[v[highlight], u[highlight]] = 1
-        if a.feather > 0:
-            size = 2 * a.feather + 1
+        if args.feather > 0:
+            size = 2 * args.feather + 1
             kernel = torch.ones(1, 1, size, size, device=device) / size**2
-            soft = F.conv2d(weight[None, None], kernel, padding=a.feather)[0, 0]
+            soft = F.conv2d(weight[None, None], kernel, padding=args.feather)[0, 0]
             delta = (
-                F.conv2d(delta.permute(2, 0, 1)[:, None], kernel, padding=a.feather)[:, 0].permute(1, 2, 0)
+                F.conv2d(delta.permute(2, 0, 1)[:, None], kernel, padding=args.feather)[:, 0].permute(1, 2, 0)
                 / soft.clamp(min=1e-6)[..., None]
             )
             weight = soft.clamp(0, 1)
@@ -170,13 +170,13 @@ def main() -> None:
         fast = [cv2.IMWRITE_PNG_COMPRESSION, 1]  # lossless, a fraction of the default's time
         writes.append(
             pool.submit(
-                cv2.imwrite, str(a.output_dir / f'{name}.png'), cv2.cvtColor(corrected, cv2.COLOR_RGB2BGR), fast
+                cv2.imwrite, str(args.output_dir / f'{name}.png'), cv2.cvtColor(corrected, cv2.COLOR_RGB2BGR), fast
             )
         )
         writes.append(
             pool.submit(
                 cv2.imwrite,
-                str(a.output_dir / f'{name}_highlight.png'),
+                str(args.output_dir / f'{name}_highlight.png'),
                 (weight.cpu().numpy() * 255).round().astype(np.uint8),
                 fast,
             )
@@ -193,15 +193,15 @@ def main() -> None:
     pool.shutdown()
     summary = {
         'method': 'multi-view highlight removal by depth-aligned luminance consensus',
-        'depth_dir': str(a.depth_dir),
-        'neighbours': a.neighbours,
-        'quantile': a.quantile,
-        'threshold': a.threshold,
-        'min_views': a.min_views,
+        'depth_dir': str(args.depth_dir),
+        'neighbours': args.neighbours,
+        'quantile': args.quantile,
+        'threshold': args.threshold,
+        'min_views': args.min_views,
         'highlight_pct_median': float(np.median([r['highlight_pct'] for r in reports])),
         'frames': reports,
     }
-    (a.output_dir / 'highlights.json').write_text(json.dumps(summary, indent=2) + '\n')
+    (args.output_dir / 'highlights.json').write_text(json.dumps(summary, indent=2) + '\n')
     done(f"Highlights: {len(reports)} frames, median {summary['highlight_pct_median']:.1f}% of depth pixels corrected")
 
 

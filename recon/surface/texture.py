@@ -214,67 +214,67 @@ def mirror_texels(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mesh', type=Path)
-    p.add_argument('--model', type=Path, required=True, help='COLMAP text model (working-frame intrinsics)')
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--images', type=Path, required=True, help='Numbered full-resolution frames')
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mesh', type=Path)
+    parser.add_argument('--model', type=Path, required=True, help='COLMAP text model (working-frame intrinsics)')
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--images', type=Path, required=True, help='Numbered full-resolution frames')
+    parser.add_argument(
         '--sequence',
         type=Path,
         required=True,
         help='Prepared sequence; its frames give the width the intrinsics refer to',
     )
-    p.add_argument('--output', type=Path, required=True, help='.glb file')
-    p.add_argument('--frames', type=int, default=24, help='Frames projected, spread over the sequence')
-    p.add_argument('--texture-size', type=int, default=4096)
-    p.add_argument(
+    parser.add_argument('--output', type=Path, required=True, help='.glb file')
+    parser.add_argument('--frames', type=int, default=24, help='Frames projected, spread over the sequence')
+    parser.add_argument('--texture-size', type=int, default=4096)
+    parser.add_argument(
         '--provenance-map',
         action=argparse.BooleanOptionalAction,
         default=True,
         help='Write <output>_source.png: per texel, 0 unpainted, 1 photographed, 2 mirrored, '
         '3 rendered, so inferred colour is never mistaken for observed',
     )
-    p.add_argument(
+    parser.add_argument(
         '--mirror-fill',
         action=argparse.BooleanOptionalAction,
         default=False,
         help="Fill unpainted texels from their mirror-symmetric partner's photographed colour "
         'before falling back to renders; most scanned objects are largely symmetric',
     )
-    p.add_argument(
+    parser.add_argument(
         '--fill-views',
         type=Path,
         help='recon.surface.splat_views output; its renders fill texels the photos leave blank',
     )
-    p.add_argument('--fill-frames', type=int, default=48, help='Rendered views projected for the filling')
-    p.add_argument(
+    parser.add_argument('--fill-frames', type=int, default=48, help='Rendered views projected for the filling')
+    parser.add_argument(
         '--bake',
         choices=('open3d', 'gpu'),
         default='gpu',
         help="The GPU bake (bake_gpu; lower held-out colour error on all 18 MobileBrick scenes and "
         "about 44%% faster), or Open3D's CPU projection",
     )
-    p.add_argument(
+    parser.add_argument(
         '--bake-power',
         type=float,
         default=4.0,
         help='GPU bake: views weigh cos(view angle) ** this; larger approaches the single best view',
     )
-    p.add_argument(
+    parser.add_argument(
         '--projection-batch',
         type=int,
         default=0,
         help='Images projected at once; 0 scales the batch to the atlas so memory stays flat',
     )
-    p.add_argument(
+    parser.add_argument(
         '--blank-level', type=float, default=8.0, help='Mean channel value below which a texel counts as unpainted'
     )
-    p.add_argument('--max-faces', type=int, default=300000, help='Simplify larger meshes before unwrapping')
-    a = p.parse_args()
-    legacy = o3d.io.read_triangle_mesh(str(a.mesh))
-    if len(legacy.triangles) > a.max_faces:
-        legacy = legacy.simplify_quadric_decimation(a.max_faces)
+    parser.add_argument('--max-faces', type=int, default=300000, help='Simplify larger meshes before unwrapping')
+    args = parser.parse_args()
+    legacy = o3d.io.read_triangle_mesh(str(args.mesh))
+    if len(legacy.triangles) > args.max_faces:
+        legacy = legacy.simplify_quadric_decimation(args.max_faces)
     legacy.remove_degenerate_triangles()
     legacy.remove_unreferenced_vertices()
     with spinner(f'UV unwrapping {len(legacy.triangles):,} faces'):
@@ -328,15 +328,15 @@ def main() -> None:
             images.append(o3d.t.geometry.Image(np.ascontiguousarray(image)))
             Ks.append(o3d.core.Tensor(K, o3d.core.float32))
             extrinsics.append(o3d.core.Tensor(world_to_camera, o3d.core.float32))
-        if a.bake == 'gpu':
-            with spinner(f'Baking {len(picked)} images onto a {a.texture_size}px texture on the GPU'):
+        if args.bake == 'gpu':
+            with spinner(f'Baking {len(picked)} images onto a {args.texture_size}px texture on the GPU'):
                 albedo = bake_gpu(
                     np.asarray(seamed.vertices),
                     np.asarray(seamed.triangles),
                     uvs,
                     *map(list, zip(*raw)),
-                    a.texture_size,
-                    a.bake_power,
+                    args.texture_size,
+                    args.bake_power,
                 )
             # project_images_to_albedo also gives the mesh a valid material; without one the glTF writer
             # drops the texture and writes geometry only.
@@ -348,11 +348,11 @@ def main() -> None:
         # photos simply dies (8192 px with 43 images exhausts 23 GB). Projecting in batches and averaging
         # the batches where they overlap keeps memory flat in the image count, so the atlas size is a
         # choice rather than something the hardware decides. One batch reproduces the single call exactly.
-        batch = a.projection_batch or max(1, int(len(images) * (4096 / a.texture_size) ** 2))
+        batch = args.projection_batch or max(1, int(len(images) * (4096 / args.texture_size) ** 2))
         groups = [range(start, min(start + batch, len(images))) for start in range(0, len(images), batch)]
-        total = np.zeros((a.texture_size, a.texture_size, 3), np.float64)
-        count = np.zeros((a.texture_size, a.texture_size), np.float64)
-        label = f'Projecting {len(picked)} images onto a {a.texture_size}px texture'
+        total = np.zeros((args.texture_size, args.texture_size, 3), np.float64)
+        count = np.zeros((args.texture_size, args.texture_size), np.float64)
+        label = f'Projecting {len(picked)} images onto a {args.texture_size}px texture'
         with spinner(label if len(groups) == 1 else f'{label} in {len(groups)} batches'):
             for index, group in enumerate(groups):
                 # The first batch runs on the mesh itself, so its material carries a real albedo map for
@@ -363,7 +363,10 @@ def main() -> None:
                     piece = o3d.t.geometry.TriangleMesh.from_legacy(seamed)
                     piece.triangle.texture_uvs = o3d.core.Tensor(uvs[faces].astype(np.float32))
                 piece.project_images_to_albedo(
-                    [images[i] for i in group], [Ks[i] for i in group], [extrinsics[i] for i in group], a.texture_size
+                    [images[i] for i in group],
+                    [Ks[i] for i in group],
+                    [extrinsics[i] for i in group],
+                    args.texture_size,
                 )
                 painted = np.asarray(piece.material.texture_maps['albedo'].to_legacy())
                 # Unpainted texels come back exactly zero, so test against that rather than the blank
@@ -377,58 +380,58 @@ def main() -> None:
         target.material.texture_maps['albedo'] = o3d.t.geometry.Image(np.ascontiguousarray(albedo))
         return albedo.copy(), picked, target
 
-    albedo, chosen, mesh = project(a.images, a.model, a.trajectory, a.frames, a.sequence)
+    albedo, chosen, mesh = project(args.images, args.model, args.trajectory, args.frames, args.sequence)
     filled = mirrored = None
     # Provenance, so nothing synthetic can be mistaken for evidence: 1 photographed, 2 mirrored from a
     # photographed counterpart, 3 rendered from the fitted Gaussians (plausible, not observed), 0 unpainted.
     PHOTO, MIRROR, RENDER = 1, 2, 3
-    source = np.where(albedo[..., :3].mean(-1) < a.blank_level, 0, PHOTO).astype(np.uint8)
-    if a.mirror_fill:
+    source = np.where(albedo[..., :3].mean(-1) < args.blank_level, 0, PHOTO).astype(np.uint8)
+    if args.mirror_fill:
         # Photographed colour, reflected, beats anything synthetic: these objects are largely symmetric,
         # and a third to two thirds of the surface no view saw has a mirror counterpart that was seen
         # (the headroom diagnostic, archived 2026-11-30). So unpainted texels take their partner's colour
         # before the renders are consulted at all.
-        blank = albedo[..., :3].mean(-1) < a.blank_level
+        blank = albedo[..., :3].mean(-1) < args.blank_level
         with spinner('Mirroring photographed colour into unpainted texels'):
-            before = albedo[..., :3].mean(-1) < a.blank_level
-            albedo, share = mirror_texels(albedo, blank, vertices, faces, uvs, a.blank_level)
-            source[before & (albedo[..., :3].mean(-1) >= a.blank_level)] = MIRROR
+            before = albedo[..., :3].mean(-1) < args.blank_level
+            albedo, share = mirror_texels(albedo, blank, vertices, faces, uvs, args.blank_level)
+            source[before & (albedo[..., :3].mean(-1) >= args.blank_level)] = MIRROR
         mirrored = {'share_of_texture_pct': float(share * 100)}
-    if a.fill_views is not None:
+    if args.fill_views is not None:
         # The photos leave surface blank wherever they only see it at a grazing angle or not at all: on
         # jeep 8% of on-surface texels against the 1.1% no view observed. Renders of the fitted Gaussians
         # from cameras facing the mesh (recon.surface.splat_views) cover it, at slightly lower sharpness,
         # so they are used only where the photos have nothing.
         fill, fill_frames, _ = project(
-            a.fill_views / 'frames',
-            a.fill_views / 'sparse_txt',
-            a.fill_views / 'trajectory.csv',
-            a.fill_frames,
-            a.fill_views,
+            args.fill_views / 'frames',
+            args.fill_views / 'sparse_txt',
+            args.fill_views / 'trajectory.csv',
+            args.fill_frames,
+            args.fill_views,
         )
-        blank = albedo[..., :3].mean(-1) < a.blank_level
+        blank = albedo[..., :3].mean(-1) < args.blank_level
         # One texel of dilation puts the seam inside the filled region rather than on its boundary.
         blank = cv2.dilate(blank.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
         albedo[blank] = fill[blank]
-        source[blank & (albedo[..., :3].mean(-1) >= a.blank_level)] = RENDER
+        source[blank & (albedo[..., :3].mean(-1) >= args.blank_level)] = RENDER
         filled = {'views': fill_frames, 'share_of_texture_pct': float(blank.mean() * 100)}
         mesh.material.texture_maps['albedo'] = o3d.t.geometry.Image(np.ascontiguousarray(albedo))
-    a.output.parent.mkdir(parents=True, exist_ok=True)
-    if not o3d.t.io.write_triangle_mesh(str(a.output), mesh):
-        raise OSError(a.output)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    if not o3d.t.io.write_triangle_mesh(str(args.output), mesh):
+        raise OSError(args.output)
     painted = source > 0
     provenance = {
         name: float((source[painted] == value).mean() * 100) if painted.any() else 0.0
         for name, value in (('photographed_pct', PHOTO), ('mirrored_pct', MIRROR), ('rendered_pct', RENDER))
     }
-    if a.provenance_map:
+    if args.provenance_map:
         # Written beside the asset rather than into it: a viewer shows the albedo, and this says which of
         # it is evidence. 0 unpainted, 1 photographed, 2 mirrored, 3 rendered.
-        cv2.imwrite(str(a.output.with_name(a.output.stem + '_source.png')), source)
+        cv2.imwrite(str(args.output.with_name(args.output.stem + '_source.png')), source)
     report = {
         'faces': len(legacy.triangles),
         'frames': chosen,
-        'texture_size': a.texture_size,
+        'texture_size': args.texture_size,
         'texture_provenance': provenance,
         'disclaimer': 'Texels marked mirrored or rendered in the *_source.png map are inferred, not '
         'observed: no view photographed that surface. Judge accuracy on the '
@@ -436,8 +439,8 @@ def main() -> None:
         'filled_from_renders': filled,
         'filled_from_mirror': mirrored,
     }
-    a.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
-    done(f'Texture: {len(chosen)} photos onto {len(legacy.triangles):,} faces -> {a.output.name}')
+    args.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
+    done(f'Texture: {len(chosen)} photos onto {len(legacy.triangles):,} faces -> {args.output.name}')
 
 
 if __name__ == '__main__':

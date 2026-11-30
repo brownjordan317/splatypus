@@ -83,19 +83,21 @@ def verify(images: Path, objects: Path, H: int, W: int) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('images', type=Path, help='Full-resolution photos (<frame>.png)')
-    p.add_argument('--frames', type=Path, required=True, help='Working frames: the grid the masks are written on')
-    p.add_argument('--output-dir', type=Path)
-    p.add_argument('--phrases', default='glass,mirror,chrome')
-    p.add_argument('--threshold', type=float, default=0.4, help="SAM 3's own instance score cut (its examples use 0.5)")
-    p.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('images', type=Path, help='Full-resolution photos (<frame>.png)')
+    parser.add_argument('--frames', type=Path, required=True, help='Working frames: the grid the masks are written on')
+    parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--phrases', default='glass,mirror,chrome')
+    parser.add_argument(
+        '--threshold', type=float, default=0.4, help="SAM 3's own instance score cut (its examples use 0.5)"
+    )
+    parser.add_argument(
         '--verify', type=Path, help='Check the filled-in masks of recon.depth.specular_objects in this folder instead'
     )
-    a = p.parse_args()
-    H, W = cv2.imread(str(next(iter(sorted(a.frames.glob('*.png')))))).shape[:2]
-    if a.verify:
-        verify(a.images, a.verify, H, W)
+    args = parser.parse_args()
+    H, W = cv2.imread(str(next(iter(sorted(args.frames.glob('*.png')))))).shape[:2]
+    if args.verify:
+        verify(args.images, args.verify, H, W)
         return
     from transformers import Sam3Model, Sam3Processor
 
@@ -103,10 +105,10 @@ def main() -> None:
     model = Sam3Model.from_pretrained('facebook/sam3', torch_dtype=torch.float16).cuda().eval()
     processor = Sam3Processor.from_pretrained('facebook/sam3')
     load = time.time() - t0
-    phrases = a.phrases.split(',')
-    a.output_dir.mkdir(parents=True, exist_ok=True)
+    phrases = args.phrases.split(',')
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     t1, count = time.time(), 0
-    paths = sorted(a.images.glob('*.png'))
+    paths = sorted(args.images.glob('*.png'))
     # The photo is encoded once and its features reused for every phrase - forward() runs the same vision encoder when
     # given pixels - and photos are read and results saved on threads (2026-11-25; three encodings per photo before).
     from concurrent.futures import ThreadPoolExecutor
@@ -130,7 +132,7 @@ def main() -> None:
                     vision = model.vision_encoder(pixels)
                 out = model(vision_embeds=vision, **inputs)
                 r = processor.post_process_instance_segmentation(
-                    out, threshold=a.threshold, mask_threshold=0.5, target_sizes=[(H, W)]
+                    out, threshold=args.threshold, mask_threshold=0.5, target_sizes=[(H, W)]
                 )[0]
                 for m, s in zip(r['masks'].cpu().numpy(), r['scores'].float().cpu().numpy()):
                     if m.any():
@@ -141,7 +143,7 @@ def main() -> None:
         saves.append(
             writer.submit(
                 np.savez_compressed,
-                a.output_dir / f'{int(path.stem):08d}_detect.npz',
+                args.output_dir / f'{int(path.stem):08d}_detect.npz',
                 masks=np.array(masks, bool).reshape(-1, H, W),
                 phrases=np.array(names),
                 scores=np.array(scores, np.float32),
@@ -150,12 +152,12 @@ def main() -> None:
     for save in saves:
         save.result()
     run = time.time() - t1
-    (a.output_dir / 'detect.json').write_text(
+    (args.output_dir / 'detect.json').write_text(
         json.dumps(
             {
                 'model': 'facebook/sam3',
                 'phrases': phrases,
-                'threshold': a.threshold,
+                'threshold': args.threshold,
                 'photos': len(paths),
                 'detections': count,
                 'load_s': load,

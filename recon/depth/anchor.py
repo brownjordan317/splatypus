@@ -101,18 +101,18 @@ def main() -> None:
         path = directory / f'{frame:08d}_grounded.npy'
         if not path.is_file():
             return None
-        d = np.load(path, allow_pickle=False)
-        return torch.from_numpy(np.where(np.isfinite(d) & (d > 0), d, 0).astype('float32')).to(args.device)
+        depth = np.load(path, allow_pickle=False)
+        return torch.from_numpy(np.where(np.isfinite(depth) & (depth > 0), depth, 0).astype('float32')).to(args.device)
 
     as_tensor = lambda value: torch.as_tensor(value, dtype=torch.float32, device=args.device)
 
     def merged(frame: int):
         out = None
         for directory in args.evidence_dir:
-            d = load(directory, frame)
-            if d is None:
+            depth = load(directory, frame)
+            if depth is None:
                 continue
-            out = d if out is None else torch.where(out > 0, out, d)
+            out = depth if out is None else torch.where(out > 0, out, depth)
         return out
 
     evidence = {f: merged(f) for f in bar(frames, desc='Loading evidence', unit='frame')}

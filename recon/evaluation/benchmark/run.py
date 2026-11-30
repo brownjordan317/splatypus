@@ -6,6 +6,7 @@ full output goes to <root>/<scene>.log; the dashboard shows each scene's
 current stage, taken from the Makefile's '▶ <stage>' labels, and its elapsed
 time. The summary table is printed at the end.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -40,20 +41,24 @@ class Scene:
         return f'{int(seconds // 60)}:{int(seconds % 60):02d}'
 
 
-def run_scene(scene: Scene, root: Path, make_vars: list[str], evaluation: list[list[str]],
-              scores_only: bool = False, append: bool = False) -> None:
+def run_scene(
+    scene: Scene,
+    root: Path,
+    make_vars: list[str],
+    evaluation: list[list[str]],
+    scores_only: bool = False,
+    append: bool = False,
+) -> None:
     scene.status, scene.start = 'running', time.monotonic()
     log = root / f'{scene.name}.log'
     env = dict(os.environ, NO_PROGRESS='1')
-    base = ['make', '--no-print-directory', '-j1', f'SCENE={scene.name}',
-            f'RUN={root / scene.name}', *make_vars]
+    base = ['make', '--no-print-directory', '-j1', f'SCENE={scene.name}', f'RUN={root / scene.name}', *make_vars]
     # Scores need only the object mesh; reconstruct also builds texture, point clouds and the scene mesh.
     steps = evaluation if scores_only else [['reconstruct'], *evaluation]
     ok = True
-    with log.open('a' if append else 'w') as stream:          # the depth batch started this log
+    with log.open('a' if append else 'w') as stream:  # the depth batch started this log
         for targets in steps:
-            process = subprocess.Popen(base + targets, stdout=stream, stderr=subprocess.STDOUT,
-                                       env=env)
+            process = subprocess.Popen(base + targets, stdout=stream, stderr=subprocess.STDOUT, env=env)
             while process.poll() is None:
                 scene.stage = latest_stage(log) or scene.stage
                 time.sleep(1)
@@ -73,8 +78,16 @@ def batch_depth(scenes: list[Scene], root: Path, make_vars: list[str], seq_root:
     env = dict(os.environ, NO_PROGRESS='1')
 
     def scene_make(scene: Scene, *targets: str, capture: bool = False):
-        command = ['make', '--no-print-directory', '-j1', f'SCENE={scene.name}', f'RUN={root / scene.name}',
-                   *make_vars, f'MASKS={seq_root / scene.name / "masks"}', *targets]
+        command = [
+            'make',
+            '--no-print-directory',
+            '-j1',
+            f'SCENE={scene.name}',
+            f'RUN={root / scene.name}',
+            *make_vars,
+            f'MASKS={seq_root / scene.name / "masks"}',
+            *targets,
+        ]
         if capture:
             return subprocess.run(command + ['-s'], capture_output=True, text=True, env=env)
         with (root / f'{scene.name}.log').open('w' if 'poses' in targets else 'a') as stream:
@@ -98,9 +111,25 @@ def batch_depth(scenes: list[Scene], root: Path, make_vars: list[str], seq_root:
     job_file.write_text(json.dumps(queued))
     lock = next((v.split('=', 1)[1] for v in make_vars if v.startswith('GPU_LOCK=')), '/tmp/me566_gpu.lock')
     with (root / 'depth_batch.log').open('w') as stream:
-        subprocess.run(['flock', lock, 'env', 'HF_HUB_OFFLINE=1', 'TRANSFORMERS_OFFLINE=1', sys.executable, '-m',
-                        'recon.depth.batch', str(job_file), '--skip-done', '--report', str(root / 'depth_batch.json')],
-                       stdout=stream, stderr=subprocess.STDOUT, env=env)
+        subprocess.run(
+            [
+                'flock',
+                lock,
+                'env',
+                'HF_HUB_OFFLINE=1',
+                'TRANSFORMERS_OFFLINE=1',
+                sys.executable,
+                '-m',
+                'recon.depth.batch',
+                str(job_file),
+                '--skip-done',
+                '--report',
+                str(root / 'depth_batch.json'),
+            ],
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            env=env,
+        )
 
 
 def latest_stage(log: Path) -> str:
@@ -118,8 +147,12 @@ def dashboard(scenes: list[Scene], progress: Progress) -> Group:
         table.add_column(column)
     style = {'queued': 'dim', 'running': 'yellow', 'ok': 'green', 'failed': 'bold red'}
     for scene in scenes:
-        table.add_row(scene.name, f'[{style[scene.status]}]{scene.status}[/]',
-                      scene.stage if scene.status == 'running' else '', scene.elapsed())
+        table.add_row(
+            scene.name,
+            f'[{style[scene.status]}]{scene.status}[/]',
+            scene.stage if scene.status == 'running' else '',
+            scene.elapsed(),
+        )
     return Group(table, progress)
 
 
@@ -130,11 +163,18 @@ def main() -> None:
     p.add_argument('--seq-root', type=Path, required=True)
     p.add_argument('--jobs', type=int, default=2)
     p.add_argument('--dtu', action='store_true', help='Score with DTU chamfer instead')
-    p.add_argument('--scores-only', action='store_true',
-                   help='Build only what scoring needs (no texture, point clouds or scene mesh)')
-    p.add_argument('--depth-batch', action=argparse.BooleanOptionalAction, default=True,
-                   help='Run all scenes\' depth models in one process first, each model loaded once '
-                        '(recon.depth.batch); off runs them inside each scene\'s pipeline')
+    p.add_argument(
+        '--scores-only',
+        action='store_true',
+        help='Build only what scoring needs (no texture, point clouds or scene mesh)',
+    )
+    p.add_argument(
+        '--depth-batch',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Run all scenes\' depth models in one process first, each model loaded once '
+        '(recon.depth.batch); off runs them inside each scene\'s pipeline',
+    )
     p.add_argument('make_vars', nargs='*', help='Extra NAME=value settings passed to make')
     a = p.parse_args()
     a.root.mkdir(parents=True, exist_ok=True)
@@ -142,8 +182,9 @@ def main() -> None:
     evaluation = [['evaluate-dtu']] if a.dtu else [['evaluate']]
     scenes = [Scene(name) for name in a.scenes]
     console = Console()
-    progress = Progress(TextColumn('[bold]Benchmark'), BarColumn(), MofNCompleteColumn(),
-                        TimeElapsedColumn(), console=console)
+    progress = Progress(
+        TextColumn('[bold]Benchmark'), BarColumn(), MofNCompleteColumn(), TimeElapsedColumn(), console=console
+    )
     task = progress.add_task('scenes', total=len(scenes))
 
     def work(scene: Scene) -> None:
@@ -157,7 +198,7 @@ def main() -> None:
         def refresh() -> None:
             while not stop.is_set():
                 live.update(dashboard(scenes, progress))
-                time.sleep(.5)
+                time.sleep(0.5)
 
         updater = threading.Thread(target=refresh, daemon=True)
         updater.start()
@@ -171,8 +212,11 @@ def main() -> None:
     console.print()
     failed = [scene.name for scene in scenes if scene.status != 'ok']
     metrics = 'object_dtu' if a.dtu else 'object'
-    subprocess.run([sys.executable, '-m', 'recon.evaluation.benchmark.summarize', str(a.root),
-                    '--metrics', metrics], stdout=subprocess.DEVNULL, check=True)
+    subprocess.run(
+        [sys.executable, '-m', 'recon.evaluation.benchmark.summarize', str(a.root), '--metrics', metrics],
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
     console.rule('[bold]Results')
     console.print(Markdown((a.root / f'summary_{metrics}.md').read_text()))
     if failed:

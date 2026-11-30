@@ -18,6 +18,7 @@ reimplemented from the papers; the Triton kernel is ours.
 
 Output: <frame>_grounded.npy (0 = rejected) on the seeds' grid, and candidate.json.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -41,18 +42,29 @@ try:
 except ImportError:
     triton = None
 
-WINDOW = 5                                     # samples per window side
-NO_MATCH = 1.                                  # the cost of a view that says nothing (NCC of zero)
+WINDOW = 5  # samples per window side
+NO_MATCH = 1.0  # the cost of a view that says nothing (NCC of zero)
 
 
-def view_matrices(K: np.ndarray, R: np.ndarray, t: np.ndarray, Ks: np.ndarray, Rs: np.ndarray, ts: np.ndarray) -> np.ndarray:
+def view_matrices(
+    K: np.ndarray, R: np.ndarray, t: np.ndarray, Ks: np.ndarray, Rs: np.ndarray, ts: np.ndarray
+) -> np.ndarray:
     """(12,) A and b such that a pixel p on a plane maps to A p + b s in the other view, s = (n . K^-1 p) / c."""
     relative = Rs @ R.T
     return np.concatenate(((Ks @ relative @ np.linalg.inv(K)).ravel(), Ks @ (ts - relative @ t))).astype(np.float32)
 
 
-def plane_cost_torch(reference: torch.Tensor, sources: torch.Tensor, matrices: torch.Tensor, K: np.ndarray,
-                     normal: torch.Tensor, offset: torch.Tensor, step: int, best: int, bilateral: float = 0.) -> torch.Tensor:
+def plane_cost_torch(
+    reference: torch.Tensor,
+    sources: torch.Tensor,
+    matrices: torch.Tensor,
+    K: np.ndarray,
+    normal: torch.Tensor,
+    offset: torch.Tensor,
+    step: int,
+    best: int,
+    bilateral: float = 0.0,
+) -> torch.Tensor:
     """Cost (H, W) of each pixel's plane: 1 - NCC, mean of the `best` views. The plain version of the kernel below.
 
     bilateral > 0 weights each window sample by its grey-level similarity to the centre (Gaussian, this sigma in grey
@@ -76,12 +88,14 @@ def plane_cost_torch(reference: torch.Tensor, sources: torch.Tensor, matrices: t
     w = torch.ones_like(a)
     if bilateral > 0:
         radius = (WINDOW // 2) * step
-        w = torch.exp(-(a - a[:, WINDOW * WINDOW // 2:WINDOW * WINDOW // 2 + 1]) ** 2 / (2 * bilateral ** 2)
-                      - (dx.reshape(-1) ** 2 + dy.reshape(-1) ** 2) / (2 * radius ** 2))
+        w = torch.exp(
+            -((a - a[:, WINDOW * WINDOW // 2 : WINDOW * WINDOW // 2 + 1]) ** 2) / (2 * bilateral**2)
+            - (dx.reshape(-1) ** 2 + dy.reshape(-1) ** 2) / (2 * radius**2)
+        )
     w = w / w.sum(1, keepdim=True)
     a = a - (w * a).sum(1, keepdim=True)
     spread = (w * a.square()).sum(1).sqrt()
-    along = (n[:, :1] * (x - cx) / fx + n[:, 1:2] * (y - cy) / fy + n[:, 2:3])
+    along = n[:, :1] * (x - cx) / fx + n[:, 1:2] * (y - cy) / fy + n[:, 2:3]
     s = along / c[:, None]
     costs = []
     for image, m in zip(sources, matrices):
@@ -102,13 +116,33 @@ def plane_cost_torch(reference: torch.Tensor, sources: torch.Tensor, matrices: t
     cost = cost / best
     centre = s[:, WINDOW * WINDOW // 2]
     facing = along[:, WINDOW * WINDOW // 2] < 0
-    return torch.where((centre > 0) & facing & (spread > 1), cost, torch.full_like(cost, 2.)).reshape(height, width)
+    return torch.where((centre > 0) & facing & (spread > 1), cost, torch.full_like(cost, 2.0)).reshape(height, width)
 
 
 if triton is not None:
+
     @triton.jit
-    def _plane_cost(reference, sources, matrices, normal, offset, output, height, width, views, fx, fy, cx, cy, step, bilateral,
-                    BLOCK: tl.constexpr, SLOTS: tl.constexpr, SIDE: tl.constexpr, BILATERAL: tl.constexpr):
+    def _plane_cost(
+        reference,
+        sources,
+        matrices,
+        normal,
+        offset,
+        output,
+        height,
+        width,
+        views,
+        fx,
+        fy,
+        cx,
+        cy,
+        step,
+        bilateral,
+        BLOCK: tl.constexpr,
+        SLOTS: tl.constexpr,
+        SIDE: tl.constexpr,
+        BILATERAL: tl.constexpr,
+    ):
         index = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
         live = index < height * width
         u = (index % width).to(tl.float32)
@@ -118,28 +152,30 @@ if triton is not None:
         x = u[:, None] + ((slot % SIDE - SIDE // 2) * step).to(tl.float32)[None, :]
         y = v[:, None] + ((slot // SIDE - SIDE // 2) * step).to(tl.float32)[None, :]
         weight = used[None, :].to(tl.float32) + tl.zeros((BLOCK, SLOTS), tl.float32)
-        xi = tl.minimum(tl.maximum(x, 0.), width - 1.).to(tl.int32)
-        yi = tl.minimum(tl.maximum(y, 0.), height - 1.).to(tl.int32)
-        a = tl.load(reference + yi * width + xi, mask=live[:, None] & used[None, :], other=0.)
+        xi = tl.minimum(tl.maximum(x, 0.0), width - 1.0).to(tl.int32)
+        yi = tl.minimum(tl.maximum(y, 0.0), height - 1.0).to(tl.int32)
+        a = tl.load(reference + yi * width + xi, mask=live[:, None] & used[None, :], other=0.0)
         if BILATERAL:
             middle = (slot == SIDE * SIDE // 2)[None, :].to(tl.float32)
             centre_value = tl.sum(a * middle, 1)
             ox = ((slot % SIDE - SIDE // 2) * step).to(tl.float32)[None, :]
             oy = ((slot // SIDE - SIDE // 2) * step).to(tl.float32)[None, :]
-            radius = (SIDE // 2) * step * 1.
-            weight = weight * tl.exp(-(a - centre_value[:, None]) * (a - centre_value[:, None]) / (2 * bilateral * bilateral)
-                                     - (ox * ox + oy * oy) / (2 * radius * radius))
+            radius = (SIDE // 2) * step * 1.0
+            weight = weight * tl.exp(
+                -(a - centre_value[:, None]) * (a - centre_value[:, None]) / (2 * bilateral * bilateral)
+                - (ox * ox + oy * oy) / (2 * radius * radius)
+            )
         count = tl.sum(weight, 1)
         mean_a = tl.sum(a * weight, 1) / count
         a = a - mean_a[:, None]
         spread = tl.sqrt(tl.sum(weight * a * a, 1) / count)
-        nx = tl.load(normal + index * 3, mask=live, other=0.)
-        ny = tl.load(normal + index * 3 + 1, mask=live, other=0.)
-        nz = tl.load(normal + index * 3 + 2, mask=live, other=1.)
-        c = tl.load(offset + index, mask=live, other=1.)
+        nx = tl.load(normal + index * 3, mask=live, other=0.0)
+        ny = tl.load(normal + index * 3 + 1, mask=live, other=0.0)
+        nz = tl.load(normal + index * 3 + 2, mask=live, other=1.0)
+        c = tl.load(offset + index, mask=live, other=1.0)
         along = nx[:, None] * ((x - cx) / fx) + ny[:, None] * ((y - cy) / fy) + nz[:, None]
         s = along / c[:, None]
-        first = tl.full((BLOCK,), 1., tl.float32)
+        first = tl.full((BLOCK,), 1.0, tl.float32)
         second = first
         third = first
         for view in range(views):
@@ -149,10 +185,10 @@ if triton is not None:
             qz = tl.load(m + 6) * x + tl.load(m + 7) * y + tl.load(m + 8) + tl.load(m + 11) * s
             px = qx / qz
             py = qy / qz
-            good = (qz > 0) & (px >= 0) & (py >= 0) & (px <= width - 1.) & (py <= height - 1.)
+            good = (qz > 0) & (px >= 0) & (py >= 0) & (px <= width - 1.0) & (py <= height - 1.0)
             outside = tl.sum((used[None, :] & (good == 0)).to(tl.int32), 1)
-            px = tl.minimum(tl.maximum(px, 0.), width - 1.)
-            py = tl.minimum(tl.maximum(py, 0.), height - 1.)
+            px = tl.minimum(tl.maximum(px, 0.0), width - 1.0)
+            py = tl.minimum(tl.maximum(py, 0.0), height - 1.0)
             x0 = tl.minimum(px.to(tl.int32), width - 2)
             y0 = tl.minimum(py.to(tl.int32), height - 2)
             wx = px - x0.to(tl.float32)
@@ -160,12 +196,17 @@ if triton is not None:
             image = sources + view.to(tl.int64) * height * width
             at = y0 * width + x0
             load = live[:, None] & used[None, :]
-            o = ((1 - wy) * ((1 - wx) * tl.load(image + at, mask=load, other=0.) + wx * tl.load(image + at + 1, mask=load, other=0.))
-                 + wy * ((1 - wx) * tl.load(image + at + width, mask=load, other=0.) + wx * tl.load(image + at + width + 1, mask=load, other=0.)))
+            o = (1 - wy) * (
+                (1 - wx) * tl.load(image + at, mask=load, other=0.0)
+                + wx * tl.load(image + at + 1, mask=load, other=0.0)
+            ) + wy * (
+                (1 - wx) * tl.load(image + at + width, mask=load, other=0.0)
+                + wx * tl.load(image + at + width + 1, mask=load, other=0.0)
+            )
             mean_o = tl.sum(o * weight, 1) / count
             o = o - mean_o[:, None]
             ncc = (tl.sum(weight * a * o, 1) / count) / (spread * tl.sqrt(tl.sum(weight * o * o, 1) / count) + 1e-3)
-            cost = tl.where(outside == 0, 1 - ncc, 1.)
+            cost = tl.where(outside == 0, 1 - ncc, 1.0)
             # Keep the three lowest.
             high = tl.maximum(first, cost)
             first = tl.minimum(first, cost)
@@ -173,16 +214,16 @@ if triton is not None:
             high = tl.maximum(second, high)
             second = low
             third = tl.minimum(third, high)
-        total = (first + second + third) / 3.
+        total = (first + second + third) / 3.0
         centre = SIDE * SIDE // 2
         pick = (slot == centre)[None, :].to(tl.float32)
         along_c = tl.sum(along * pick, 1)
         s_c = tl.sum(s * pick, 1)
-        total = tl.where((s_c > 0) & (along_c < 0) & (spread > 1), total, 2.)
+        total = tl.where((s_c > 0) & (along_c < 0) & (spread > 1), total, 2.0)
         tl.store(output + index, total, mask=live)
 
 
-def plane_cost(reference, sources, matrices, K, normal, offset, step, best=3, bilateral=0.) -> torch.Tensor:
+def plane_cost(reference, sources, matrices, K, normal, offset, step, best=3, bilateral=0.0) -> torch.Tensor:
     """Cost of each pixel's plane, on the kernel where it can run. The kernel keeps the three best views."""
     if triton is None or reference.device.type != 'cuda' or best != 3:
         return plane_cost_torch(reference, sources, matrices, K, normal, offset, step, best, bilateral)
@@ -190,15 +231,40 @@ def plane_cost(reference, sources, matrices, K, normal, offset, step, best=3, bi
     output = torch.empty_like(reference)
     block = 64
     _plane_cost[(triton.cdiv(height * width, block),)](
-        reference, sources, matrices, normal.contiguous(), offset.contiguous(), output, height, width, len(sources),
-        float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2]), step, float(bilateral), BLOCK=block, SLOTS=32, SIDE=WINDOW,
-        BILATERAL=bilateral > 0, num_warps=4)
+        reference,
+        sources,
+        matrices,
+        normal.contiguous(),
+        offset.contiguous(),
+        output,
+        height,
+        width,
+        len(sources),
+        float(K[0, 0]),
+        float(K[1, 1]),
+        float(K[0, 2]),
+        float(K[1, 2]),
+        step,
+        float(bilateral),
+        BLOCK=block,
+        SLOTS=32,
+        SIDE=WINDOW,
+        BILATERAL=bilateral > 0,
+        num_warps=4,
+    )
     return output
 
 
 def rays(K: np.ndarray, height: int, width: int, device) -> torch.Tensor:
     v, u = torch.meshgrid(torch.arange(height, device=device), torch.arange(width, device=device), indexing='ij')
-    return torch.stack(((u - float(K[0, 2])) / float(K[0, 0]), (v - float(K[1, 2])) / float(K[1, 1]), torch.ones_like(u, dtype=torch.float32)), -1).float()
+    return torch.stack(
+        (
+            (u - float(K[0, 2])) / float(K[0, 0]),
+            (v - float(K[1, 2])) / float(K[1, 1]),
+            torch.ones_like(u, dtype=torch.float32),
+        ),
+        -1,
+    ).float()
 
 
 def plane_depth(normal: torch.Tensor, offset: torch.Tensor, ray: torch.Tensor) -> torch.Tensor:
@@ -208,7 +274,7 @@ def plane_depth(normal: torch.Tensor, offset: torch.Tensor, ray: torch.Tensor) -
 class Search:
     """One frame's planes and their costs."""
 
-    def __init__(self, reference, sources, matrices, K, step, margin=0., bilateral=0.):
+    def __init__(self, reference, sources, matrices, K, step, margin=0.0, bilateral=0.0):
         self.args = reference, sources, matrices, K
         self.step = step
         self.margin = margin
@@ -217,7 +283,7 @@ class Search:
         self.normal = torch.zeros(*reference.shape, 3, device=reference.device)
         self.normal[..., 2] = -1
         self.offset = -torch.ones(reference.shape, device=reference.device)
-        self.cost = torch.full(reference.shape, 3., device=reference.device)
+        self.cost = torch.full(reference.shape, 3.0, device=reference.device)
 
     def offer(self, normal: torch.Tensor, offset: torch.Tensor, where: torch.Tensor | None = None) -> None:
         """Each pixel takes the offered plane if it scores better."""
@@ -238,7 +304,11 @@ class Search:
             self.offer(torch.roll(self.normal, shift, (0, 1)), torch.roll(self.offset, shift, (0, 1)))
         for depth_only in (True, False):
             depth = plane_depth(self.normal, self.offset, self.ray)
-            normal = self.normal if depth_only else F.normalize(self.normal + normal_noise * torch.randn_like(self.normal), dim=-1)
+            normal = (
+                self.normal
+                if depth_only
+                else F.normalize(self.normal + normal_noise * torch.randn_like(self.normal), dim=-1)
+            )
             depth = depth * torch.exp(depth_noise * torch.randn_like(depth))
             self.offer(normal, depth * (normal * self.ray).sum(-1))
 
@@ -289,40 +359,76 @@ def resize_depth(depth: torch.Tensor, shape: tuple[int, int]) -> torch.Tensor:
     valid = (depth > 0).float()[None, None]
     total = F.interpolate(depth[None, None] * valid, size=shape, mode='area')
     share = F.interpolate(valid, size=shape, mode='area')
-    return torch.where(share >= .5, total / share.clamp(min=1e-6), torch.zeros_like(total))[0, 0]
+    return torch.where(share >= 0.5, total / share.clamp(min=1e-6), torch.zeros_like(total))[0, 0]
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('sequence', type=Path, help='Prepared sequence (frames/), unless --images is given')
     p.add_argument('--model', type=Path, required=True, help='Registered model (sparse_txt)')
-    p.add_argument('--seeds', type=Path, nargs='+', required=True, help='Depth folders (<frame>_grounded.npy) that compete as starts')
+    p.add_argument(
+        '--seeds',
+        type=Path,
+        nargs='+',
+        required=True,
+        help='Depth folders (<frame>_grounded.npy) that compete as starts',
+    )
     p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--images', type=Path, help='Read these photos instead (for example the originals); depth comes back to the seeds\' grid')
+    p.add_argument(
+        '--images',
+        type=Path,
+        help='Read these photos instead (for example the originals); depth comes back to the seeds\' grid',
+    )
     p.add_argument('--sources', type=int, default=6, help='Views a window is matched in; the best three count')
-    p.add_argument('--angle-band', type=float, nargs=2, default=(10., 35.), metavar=('LOW', 'HIGH'))
-    p.add_argument('--neighbour-select', choices=('band', 'covisible'), default='covisible',
-                   help='Sources by angle alone, or by angle among the frames sharing the most sparse points '
-                        '(as the Gaussian pass since 2026-11-15)')
+    p.add_argument('--angle-band', type=float, nargs=2, default=(10.0, 35.0), metavar=('LOW', 'HIGH'))
+    p.add_argument(
+        '--neighbour-select',
+        choices=('band', 'covisible'),
+        default='covisible',
+        help='Sources by angle alone, or by angle among the frames sharing the most sparse points '
+        '(as the Gaussian pass since 2026-11-15)',
+    )
     p.add_argument('--iterations', type=int, default=6)
-    p.add_argument('--carry-iterations', type=int, default=2, help='Iterations after neighbours\' results are carried in (0 = off)')
-    p.add_argument('--distances', type=int, nargs='+', default=(1, 4, 16), help='How far planes travel, cycled through iterations')
+    p.add_argument(
+        '--carry-iterations', type=int, default=2, help='Iterations after neighbours\' results are carried in (0 = off)'
+    )
+    p.add_argument(
+        '--distances', type=int, nargs='+', default=(1, 4, 16), help='How far planes travel, cycled through iterations'
+    )
     p.add_argument('--step', type=int, default=2, help='Pixels between window samples')
-    p.add_argument('--depth-noise', type=float, default=.02, help='Relative depth nudge, halved each iteration')
-    p.add_argument('--normal-noise', type=float, default=.3, help='Normal nudge, reduced each iteration')
-    p.add_argument('--max-cost', type=float, default=.7, help='Pixels costing more are dropped')
+    p.add_argument('--depth-noise', type=float, default=0.02, help='Relative depth nudge, halved each iteration')
+    p.add_argument('--normal-noise', type=float, default=0.3, help='Normal nudge, reduced each iteration')
+    p.add_argument('--max-cost', type=float, default=0.7, help='Pixels costing more are dropped')
     p.add_argument('--min-agree', type=int, default=2, help='Other views that must agree for a pixel to be kept')
-    p.add_argument('--tolerance', type=float, default=.01, help='Relative depth agreement between views')
+    p.add_argument('--tolerance', type=float, default=0.01, help='Relative depth agreement between views')
     p.add_argument('--seed', type=int, default=0)
-    p.add_argument('--bilateral', type=float, default=0., help='Weight window samples by grey-level similarity to the centre '
-                   '(this sigma, in grey levels) and distance, as COLMAP does; 0 = equal weights')
-    p.add_argument('--hold-out-every', type=int, default=0, help='Leave every Nth frame out, as the Gaussian pass does, '
-                   'so those photos can judge the result independently')
+    p.add_argument(
+        '--bilateral',
+        type=float,
+        default=0.0,
+        help='Weight window samples by grey-level similarity to the centre '
+        '(this sigma, in grey levels) and distance, as COLMAP does; 0 = equal weights',
+    )
+    p.add_argument(
+        '--hold-out-every',
+        type=int,
+        default=0,
+        help='Leave every Nth frame out, as the Gaussian pass does, so those photos can judge the result independently',
+    )
     p.add_argument('--hold-out-offset', type=int, default=4)
-    p.add_argument('--margin', type=float, default=0., help='A plane must beat the current one by this much to replace it: '
-                   'with many candidates and a noisy score, some wrong plane otherwise wins by chance')
-    p.add_argument('--costs-of', type=Path, help='Also write the photo cost of this depth (<frame>_other_cost.npy) and of the '
-                   'result (<frame>_cost.npy) on the seeds\' grid, so another depth can be kept where the photos favour it')
+    p.add_argument(
+        '--margin',
+        type=float,
+        default=0.0,
+        help='A plane must beat the current one by this much to replace it: '
+        'with many candidates and a noisy score, some wrong plane otherwise wins by chance',
+    )
+    p.add_argument(
+        '--costs-of',
+        type=Path,
+        help='Also write the photo cost of this depth (<frame>_other_cost.npy) and of the '
+        'result (<frame>_cost.npy) on the seeds\' grid, so another depth can be kept where the photos favour it',
+    )
     a = p.parse_args()
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     torch.manual_seed(a.seed)
@@ -333,21 +439,31 @@ def main() -> None:
     held_out = set(range(a.hold_out_offset, len(frames), a.hold_out_every)) if a.hold_out_every else set()
     shared = covisibility(a.model, numbers) if a.neighbour_select == 'covisible' else None
     near = neighbours(Rn, tn, a.sources + len(held_out), tuple(a.angle_band), shared)
-    near = [[j for j in others if j not in held_out][:a.sources] for others in near]
+    near = [[j for j in others if j not in held_out][: a.sources] for others in near]
     directory = a.images or a.sequence / 'frames'
     files = {int(path.stem): path for path in directory.iterdir() if path.stem.isdigit()}
-    gray = torch.stack([torch.as_tensor(cv2.imread(str(files[n]), cv2.IMREAD_GRAYSCALE), dtype=torch.float32) for n in numbers]).to(device)
+    gray = torch.stack(
+        [torch.as_tensor(cv2.imread(str(files[n]), cv2.IMREAD_GRAYSCALE), dtype=torch.float32) for n in numbers]
+    ).to(device)
     height, width = gray.shape[1:]
     grid = np.load(a.seeds[0] / f'{numbers[0]:08d}_grounded.npy').shape
-    scale = np.array([[width / grid[1], 0, 0], [0, height / grid[0], 0], [0, 0, 1.]])
+    scale = np.array([[width / grid[1], 0, 0], [0, height / grid[0], 0], [0, 0, 1.0]])
     Ks = []
     for n in numbers:
         K = scale @ intrinsics[n]
-        K[0, 2] = (intrinsics[n][0, 2] + .5) * width / grid[1] - .5
-        K[1, 2] = (intrinsics[n][1, 2] + .5) * height / grid[0] - .5
+        K[0, 2] = (intrinsics[n][0, 2] + 0.5) * width / grid[1] - 0.5
+        K[1, 2] = (intrinsics[n][1, 2] + 0.5) * height / grid[0] - 0.5
         Ks.append(K)
-    poses = [(torch.as_tensor(R, dtype=torch.float32, device=device), torch.as_tensor(t, dtype=torch.float32, device=device)) for R, t in zip(Rn, tn)]
-    matrices = [torch.as_tensor(np.stack([view_matrices(Ks[i], Rn[i], tn[i], Ks[j], Rn[j], tn[j]) for j in near[i]]), device=device) for i in range(len(numbers))]
+    poses = [
+        (torch.as_tensor(R, dtype=torch.float32, device=device), torch.as_tensor(t, dtype=torch.float32, device=device))
+        for R, t in zip(Rn, tn)
+    ]
+    matrices = [
+        torch.as_tensor(
+            np.stack([view_matrices(Ks[i], Rn[i], tn[i], Ks[j], Rn[j], tn[j]) for j in near[i]]), device=device
+        )
+        for i in range(len(numbers))
+    ]
 
     def seed_depth(folder: Path, number: int) -> torch.Tensor | None:
         path = folder / f'{number:08d}_grounded.npy'
@@ -363,7 +479,7 @@ def main() -> None:
     def nudge(search: Search, iterations: int, offset_iteration: int = 0) -> None:
         for k in range(iterations):
             i = k + offset_iteration
-            search.iterate(a.distances[k % len(a.distances)], a.depth_noise * .5 ** i, a.normal_noise * .7 ** i)
+            search.iterate(a.distances[k % len(a.distances)], a.depth_noise * 0.5**i, a.normal_noise * 0.7**i)
 
     def result(search: Search) -> torch.Tensor:
         return torch.where(search.cost <= a.max_cost, search.depth, torch.zeros_like(search.cost))
@@ -399,7 +515,11 @@ def main() -> None:
                     updated.append(depths[i])
                     continue
                 search = Search(gray[i], gray[near[i]].contiguous(), matrices[i], Ks[i], a.step, a.margin, a.bilateral)
-                search.normal, search.offset, search.cost = planes[i][0].float().to(device), planes[i][1].to(device), planes[i][2].float().to(device)
+                search.normal, search.offset, search.cost = (
+                    planes[i][0].float().to(device),
+                    planes[i][1].to(device),
+                    planes[i][2].float().to(device),
+                )
                 for j in near[i]:
                     carried = carry(depths[j].to(device), Ks[j], poses[j], poses[i], Ks[i])
                     search.offer_depth(carried, search.normal)
@@ -416,12 +536,23 @@ def main() -> None:
             count = agreement(depth, others, Ks[i], poses[i], [poses[j] for j in near[i]], a.tolerance)
             depth = torch.where((count >= a.min_agree) & (depth > 0), depth, torch.zeros_like(depth))
             kept.append(float((depth > 0).float().mean()))
-            np.save(a.output_dir / f'{number:08d}_grounded.npy', resize_depth(depth, grid).cpu().numpy().astype(np.float32))
-    summary = {'method': 'plane propagation from competing seeds', 'seeds': [str(s) for s in a.seeds], 'frames': len(numbers),
-               'size': [width, height], 'seconds': time.time() - started, 'first_pass_seconds': first_pass, 'median_coverage': float(np.median(kept)),
-               'settings': {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(a).items() if k not in ('seeds',)}}
+            np.save(
+                a.output_dir / f'{number:08d}_grounded.npy', resize_depth(depth, grid).cpu().numpy().astype(np.float32)
+            )
+    summary = {
+        'method': 'plane propagation from competing seeds',
+        'seeds': [str(s) for s in a.seeds],
+        'frames': len(numbers),
+        'size': [width, height],
+        'seconds': time.time() - started,
+        'first_pass_seconds': first_pass,
+        'median_coverage': float(np.median(kept)),
+        'settings': {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(a).items() if k not in ('seeds',)},
+    }
     (a.output_dir / 'candidate.json').write_text(json.dumps(summary, indent=2) + '\n')
-    done(f"Plane search: {len(numbers)} frames in {summary['seconds']:.0f} s, median coverage {summary['median_coverage']:.0%}")
+    done(
+        f"Plane search: {len(numbers)} frames in {summary['seconds']:.0f} s, median coverage {summary['median_coverage']:.0%}"
+    )
 
 
 if __name__ == '__main__':

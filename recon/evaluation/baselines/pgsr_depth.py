@@ -7,19 +7,20 @@ render.py: Scene, GaussianModel, render(...)['plane_depth'], the z-depth its TSD
 fuses) and writes <image name>.npy in the model's normalised units at the training
 image size. Mapping back to our frames happens in the caller. No meshing here.
 """
+
 import inspect
 import os
 import sys
 from argparse import ArgumentParser
 from pathlib import Path
 
-sys.path.insert(0, os.getcwd())                     # the PGSR checkout
+sys.path.insert(0, os.getcwd())  # the PGSR checkout
 
-import numpy as np                                   # noqa: E402
-import torch                                         # noqa: E402
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
 from arguments import ModelParams, OptimizationParams, PipelineParams, get_combined_args  # noqa: E402
 from gaussian_renderer import GaussianModel, render  # noqa: E402
-from scene import Scene                               # noqa: E402
+from scene import Scene  # noqa: E402
 
 
 def main() -> None:

@@ -14,6 +14,7 @@ two-sided Wilcoxon signed-rank p-value of the paired differences (Wilcoxon, 1945
 scipy.stats.wilcoxon). A difference smaller than the run-to-run spread is noise
 whatever its p-value; both are reported so the table can be read either way.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -25,17 +26,21 @@ from scipy.stats import wilcoxon
 
 # (file, key, label, higher is better)
 METRICS = {
-    'mobilebrick': [('object_official.json', 'f1_2.5mm', 'F1@2.5mm (official)', True),
-                    ('object_official.json', 'f1_5mm', 'F1@5mm (official)', True),
-                    ('object_official.json', 'chamfer_mm', 'Chamfer mm (official)', False),
-                    ('object.json', 'fscore_1mm_pct', 'F@1mm', True),
-                    ('object.json', 'shape_median_mm', 'Shape median mm', False),
-                    ('pose_auc.json', 'auc_3', 'Pose AUC@3', True)],
-    'dtu': [('object_dtu.json', 'chamfer_mm', 'Chamfer mm (official)', False),
-            ('object_dtu.json', 'accuracy_mm', 'Accuracy mm', False),
-            ('object_dtu.json', 'completeness_mm', 'Completeness mm', False),
-            ('object_dtu.json', 'shape_chamfer_mm', 'Shape chamfer mm', False),
-            ('pose_auc.json', 'auc_3', 'Pose AUC@3', True)],
+    'mobilebrick': [
+        ('object_official.json', 'f1_2.5mm', 'F1@2.5mm (official)', True),
+        ('object_official.json', 'f1_5mm', 'F1@5mm (official)', True),
+        ('object_official.json', 'chamfer_mm', 'Chamfer mm (official)', False),
+        ('object.json', 'fscore_1mm_pct', 'F@1mm', True),
+        ('object.json', 'shape_median_mm', 'Shape median mm', False),
+        ('pose_auc.json', 'auc_3', 'Pose AUC@3', True),
+    ],
+    'dtu': [
+        ('object_dtu.json', 'chamfer_mm', 'Chamfer mm (official)', False),
+        ('object_dtu.json', 'accuracy_mm', 'Accuracy mm', False),
+        ('object_dtu.json', 'completeness_mm', 'Completeness mm', False),
+        ('object_dtu.json', 'shape_chamfer_mm', 'Shape chamfer mm', False),
+        ('pose_auc.json', 'auc_3', 'Pose AUC@3', True),
+    ],
 }
 
 
@@ -57,8 +62,12 @@ def load(sweep: Path, metrics: list) -> dict[str, dict[str, float]]:
 
 def spread_table(runs: list[dict], metrics: list) -> list[str]:
     scenes = sorted(set.intersection(*(set(run) for run in runs)))
-    lines = [f'Default pipeline, {len(runs)} runs over {len(scenes)} scenes common to all runs.', '',
-             '| Metric | Mean ± sd over runs | Per-scene sd (median) |', '|---|---|---|']
+    lines = [
+        f'Default pipeline, {len(runs)} runs over {len(scenes)} scenes common to all runs.',
+        '',
+        '| Metric | Mean ± sd over runs | Per-scene sd (median) |',
+        '|---|---|---|',
+    ]
     for _, _, label, _ in metrics:
         table = np.array([[run[scene][label] for scene in scenes] for run in runs])
         means = table.mean(axis=1)
@@ -69,8 +78,10 @@ def spread_table(runs: list[dict], metrics: list) -> list[str]:
 
 
 def arm_table(reference: dict, arms: dict[str, dict], metrics: list) -> list[str]:
-    lines = ['| Change | Scenes | ' + ' | '.join(label for _, _, label, _ in metrics) + ' |',
-             '|---|---|' + '---|' * len(metrics)]
+    lines = [
+        '| Change | Scenes | ' + ' | '.join(label for _, _, label, _ in metrics) + ' |',
+        '|---|---|' + '---|' * len(metrics),
+    ]
     for name, arm in arms.items():
         scenes = sorted(set(reference) & set(arm))
         cells = []
@@ -101,8 +112,11 @@ def main() -> None:
         arms[name] = load(Path(path), metrics)
     lines = spread_table(runs, metrics)
     if arms:
-        lines += ['', f'Each change against default run 1 ({a.runs[0]}): mean (difference; scenes better/worse; '
-                  'Wilcoxon p).', ''] + arm_table(runs[0], arms, metrics)
+        lines += [
+            '',
+            f'Each change against default run 1 ({a.runs[0]}): mean (difference; scenes better/worse; Wilcoxon p).',
+            '',
+        ] + arm_table(runs[0], arms, metrics)
     text = '\n'.join(lines) + '\n'
     if a.output:
         a.output.write_text(text)

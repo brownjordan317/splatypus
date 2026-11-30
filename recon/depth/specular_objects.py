@@ -15,6 +15,7 @@ projected rim (the filled hull of the rim points, minus anything clearly in fron
 
 Output: <frame>_objects.npz (masks n x H x W, object ids, filled: whether the mask came from the projected rim), objects.json.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -51,13 +52,18 @@ def main() -> None:
     p.add_argument('--trajectory', type=Path, required=True)
     p.add_argument('--depth-dir', type=Path, required=True)
     p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--voxel-px', type=float, default=8., help='Rim patch size in pixels at the median depth')
+    p.add_argument('--voxel-px', type=float, default=8.0, help='Rim patch size in pixels at the median depth')
     a = p.parse_args()
     from scipy import sparse
     from recon.depth.consensus import scaled_keys
+
     t0 = time.time()
     poses, K = load_poses(a.trajectory), frame_intrinsics(a.model)
-    frames = sorted(f for f in poses if (a.detect_dir / f'{f:08d}_detect.npz').is_file() and (a.depth_dir / f'{f:08d}_grounded.npy').is_file())
+    frames = sorted(
+        f
+        for f in poses
+        if (a.detect_dir / f'{f:08d}_detect.npz').is_file() and (a.depth_dir / f'{f:08d}_grounded.npy').is_file()
+    )
     depth = {f: np.load(a.depth_dir / f'{f:08d}_grounded.npy').astype(np.float32) for f in frames}
     H, W = depth[frames[0]].shape
     v, u = np.mgrid[:H, :W].astype(np.float32)
@@ -68,14 +74,14 @@ def main() -> None:
 
     def world(f, rows, cols):
         k, (R, c), z = K[f], poses[f], depth[f][rows, cols]
-        return np.stack(((cols + .5 - k[0, 2]) / k[0, 0] * z, (rows + .5 - k[1, 2]) / k[1, 1] * z, z), -1) @ R.T + c
+        return np.stack(((cols + 0.5 - k[0, 2]) / k[0, 0] * z, (rows + 0.5 - k[1, 2]) / k[1, 1] * z, z), -1) @ R.T + c
 
     # 1. every candidate's rim in 3D
-    candidates = []                                     # (frame, index in its file, phrase, score, rim points)
+    candidates = []  # (frame, index in its file, phrase, score, rim points)
     for f in bar(frames, desc='Candidate rims', unit='frame'):
         d = np.load(a.detect_dir / f'{f:08d}_detect.npz')
         for i, (m, ph, s) in enumerate(zip(d['masks'], d['phrases'], d['scores'])):
-            if m.mean() > .5:                           # most of the photo: not an object
+            if m.mean() > 0.5:  # most of the photo: not an object
                 continue
             rows, cols = np.nonzero(rim_of(m, depth[f]))
             if len(rows) < 30:
@@ -88,18 +94,23 @@ def main() -> None:
         rows_, cols_ = [], []
         for j, c in enumerate(candidates):
             k = np.unique(scaled_keys(c[4], origin, voxel, np.zeros(len(c[4]), np.int64)))
-            rows_.append(np.full(len(k), j)); cols_.append(k)
+            rows_.append(np.full(len(k), j))
+            cols_.append(k)
         keys = np.concatenate(cols_)
         index = np.unique(keys, return_inverse=True)[1]
-        member = sparse.csr_matrix((np.ones(len(keys), np.float32), (np.concatenate(rows_), index)), shape=(len(candidates), index.max() + 1))
+        member = sparse.csr_matrix(
+            (np.ones(len(keys), np.float32), (np.concatenate(rows_), index)), shape=(len(candidates), index.max() + 1)
+        )
         size = np.asarray(member.sum(1)).ravel()
         shared = (member @ member.T).tocoo()
         parent = list(range(len(candidates)))
 
         def find(i):
             while parent[i] != i:
-                parent[i] = parent[parent[i]]; i = parent[i]
+                parent[i] = parent[parent[i]]
+                i = parent[i]
             return i
+
         for i, j, n in zip(shared.row, shared.col, shared.data):
             # most of the LARGER rim must be shared, and the label must match: sharing most of the smaller one let a
             # detection covering a whole cab absorb its windows and chain them into one object seen from nowhere (2026-11-11)
@@ -112,7 +123,8 @@ def main() -> None:
 
     # 3. check each object against every photo
     def project(f, pts):
-        R, c = poses[f]; k = K[f]
+        R, c = poses[f]
+        k = K[f]
         local = (pts - c) @ R
         z = local[:, 2]
         x = local[:, 0] / np.maximum(z, 1e-9) * k[0, 0] + k[0, 2]
@@ -145,15 +157,22 @@ def main() -> None:
         for f in frames:
             x, y, z, inside, seen = project(f, pts)
             unhidden = inside & ~((seen > 0) & (seen < z * (1 - tolerance)))
-            if unhidden.mean() > .5:
+            if unhidden.mean() > 0.5:
                 sees.append((f, x[unhidden], y[unhidden], float(np.min(z[unhidden]))))
         seen_frames = {f for f, _, _, _ in sees}
         hits = len(set(detected) & seen_frames)
         if not seen_frames or hits * 2 <= len(seen_frames):
             continue
         phrases = [candidates[j][2] for j in members]
-        kept.append({'object': oid, 'phrase': max(set(phrases), key=phrases.count), 'detected_in': len(detected), 'seen_by': len(seen_frames),
-                     'filled_in': len(seen_frames - set(detected))})
+        kept.append(
+            {
+                'object': oid,
+                'phrase': max(set(phrases), key=phrases.count),
+                'detected_in': len(detected),
+                'seen_by': len(seen_frames),
+                'filled_in': len(seen_frames - set(detected)),
+            }
+        )
         for f, x, y, nearest in sees:
             if f in detected:
                 d = np.load(a.detect_dir / f'{f:08d}_detect.npz')['masks']
@@ -169,15 +188,30 @@ def main() -> None:
                 m &= ~rim
                 filled = True
             if m.any():
-                out[f][0].append(m); out[f][1].append(oid); out[f][2].append(filled)
+                out[f][0].append(m)
+                out[f][1].append(oid)
+                out[f][2].append(filled)
     a.output_dir.mkdir(parents=True, exist_ok=True)
     for f, (ms, ids, filled) in out.items():
-        np.savez_compressed(a.output_dir / f'{f:08d}_objects.npz', masks=np.array(ms, bool).reshape(-1, H, W), ids=np.array(ids, int), filled=np.array(filled, bool))
-    report = {'candidates': len(candidates), 'linked_objects': len(objects), 'kept_objects': len(kept), 'tolerance': tolerance,
-              'seconds': {'link': t_link, 'total': time.time() - t0}, 'objects': kept}
+        np.savez_compressed(
+            a.output_dir / f'{f:08d}_objects.npz',
+            masks=np.array(ms, bool).reshape(-1, H, W),
+            ids=np.array(ids, int),
+            filled=np.array(filled, bool),
+        )
+    report = {
+        'candidates': len(candidates),
+        'linked_objects': len(objects),
+        'kept_objects': len(kept),
+        'tolerance': tolerance,
+        'seconds': {'link': t_link, 'total': time.time() - t0},
+        'objects': kept,
+    }
     (a.output_dir / 'objects.json').write_text(json.dumps(report, indent=1) + '\n')
-    done(f"{len(candidates):,} candidates -> {len(objects):,} linked -> {len(kept)} kept across views "
-         f"({sum(o['filled_in'] for o in kept)} masks filled in from neighbours); {time.time() - t0:.0f} s")
+    done(
+        f"{len(candidates):,} candidates -> {len(objects):,} linked -> {len(kept)} kept across views "
+        f"({sum(o['filled_in'] for o in kept)} masks filled in from neighbours); {time.time() - t0:.0f} s"
+    )
 
 
 if __name__ == '__main__':

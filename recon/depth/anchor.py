@@ -23,6 +23,7 @@ has none from the next, and so on. The plane search alone has no depth on large 
 Meetingroom's white walls, ceiling and carpet), so the anchor removed them; the cross-view-checked network depth
 (consensus) covers such surface but not sky, which no checked source covers.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -38,8 +39,9 @@ from recon.common.trajectory import load_poses
 from recon.depth.consistency import project_votes
 
 
-def anchor_frame(depth: torch.Tensor, evidence: torch.Tensor, K: torch.Tensor, pose: tuple,
-                 others: list[tuple], tolerance: float) -> tuple[torch.Tensor, dict]:
+def anchor_frame(
+    depth: torch.Tensor, evidence: torch.Tensor, K: torch.Tensor, pose: tuple, others: list[tuple], tolerance: float
+) -> tuple[torch.Tensor, dict]:
     """Fitted depth of one frame with unsupported pixels (outside its own evidence) set to 0.
 
     others: (evidence depth, K, rotation, center) of the voting views.
@@ -59,8 +61,11 @@ def anchor_frame(depth: torch.Tensor, evidence: torch.Tensor, K: torch.Tensor, p
     rejected = (supports == 0) | (violations > supports)
     out = depth.clone()
     out[v[rejected], u[rejected]] = 0
-    return out, {'valid_pixels': int((depth > 0).sum()), 'outside_evidence': int(len(z)),
-                 'rejected_pixels': int(rejected.sum())}
+    return out, {
+        'valid_pixels': int((depth > 0).sum()),
+        'outside_evidence': int(len(z)),
+        'rejected_pixels': int(rejected.sum()),
+    }
 
 
 def main() -> None:
@@ -68,11 +73,20 @@ def main() -> None:
     parser.add_argument('--model', type=Path, required=True)
     parser.add_argument('--trajectory', type=Path, required=True)
     parser.add_argument('--depth-dir', type=Path, required=True, help='fitted depth (the Gaussian pass)')
-    parser.add_argument('--evidence-dir', type=Path, required=True, nargs='+',
-                        help='checked multi-view depth the fit started from; with several, each fills where the earlier have none')
+    parser.add_argument(
+        '--evidence-dir',
+        type=Path,
+        required=True,
+        nargs='+',
+        help='checked multi-view depth the fit started from; with several, each fills where the earlier have none',
+    )
     parser.add_argument('--output-dir', type=Path, required=True)
-    parser.add_argument('--tolerance', type=float, default=.01,
-                        help='relative depth difference counted as agreement (the pipeline\'s CONSISTENCY_TOLERANCE)')
+    parser.add_argument(
+        '--tolerance',
+        type=float,
+        default=0.01,
+        help='relative depth difference counted as agreement (the pipeline\'s CONSISTENCY_TOLERANCE)',
+    )
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     args = parser.parse_args()
     if not 0 < args.tolerance < 1:
@@ -91,6 +105,7 @@ def main() -> None:
         return torch.from_numpy(np.where(np.isfinite(d) & (d > 0), d, 0).astype('float32')).to(args.device)
 
     as_tensor = lambda value: torch.as_tensor(value, dtype=torch.float32, device=args.device)
+
     def merged(frame: int):
         out = None
         for directory in args.evidence_dir:
@@ -99,6 +114,7 @@ def main() -> None:
                 continue
             out = d if out is None else torch.where(out > 0, out, d)
         return out
+
     evidence = {f: merged(f) for f in bar(frames, desc='Loading evidence', unit='frame')}
     K = {f: as_tensor(intrinsics[f]) for f in frames}
     pose = {f: (as_tensor(poses[f][0]), as_tensor(poses[f][1])) for f in frames}
@@ -114,11 +130,16 @@ def main() -> None:
             reports.append({'frame': frame, **report})
     total = sum(r['valid_pixels'] for r in reports)
     rejected = sum(r['rejected_pixels'] for r in reports)
-    summary = {'method': 'fitted depth kept where its own or other views\' evidence supports it (recon.depth.anchor)',
-               'depth_dir': str(args.depth_dir), 'evidence_dir': [str(d) for d in args.evidence_dir], 'tolerance': args.tolerance,
-               'frames': len(reports), 'rejected_fraction': rejected / max(total, 1),
-               'outside_evidence_fraction': sum(r['outside_evidence'] for r in reports) / max(total, 1),
-               'per_frame': reports}
+    summary = {
+        'method': 'fitted depth kept where its own or other views\' evidence supports it (recon.depth.anchor)',
+        'depth_dir': str(args.depth_dir),
+        'evidence_dir': [str(d) for d in args.evidence_dir],
+        'tolerance': args.tolerance,
+        'frames': len(reports),
+        'rejected_fraction': rejected / max(total, 1),
+        'outside_evidence_fraction': sum(r['outside_evidence'] for r in reports) / max(total, 1),
+        'per_frame': reports,
+    }
     (args.output_dir / 'hybrid_depth.json').write_text(json.dumps(summary, indent=1) + '\n')
     done(f'Evidence anchor: {summary["rejected_fraction"]:.1%} of fitted depth pixels rejected')
 

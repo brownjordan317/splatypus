@@ -15,6 +15,7 @@ Input: MY_DEPTH/<frame>.{npy,npz,png,tif,tiff,exr}, one per frame of SEQUENCE/fr
 resolution and scale. 16-bit PNG and TIFF are read as raw values (the fit removes their units); .npz takes its first
 array. Zero, negative and non-finite values mean "no depth". Frames without a file are simply not candidates there.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -61,11 +62,21 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument('depth_dir', type=Path, help='One depth map per frame, named <frame>.<npy|npz|png|tif|exr>')
     p.add_argument('--model', type=Path, required=True, help='The run\'s COLMAP text model (poses/sparse_txt)')
     p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--space', choices=('depth', 'inverse'), default='depth',
-                   help='What the model predicts up to scale and shift: depth, or inverse depth (disparity)')
-    p.add_argument('--regions', type=int, default=1, help='Separate scale fits per image region (as --grounding-regions)')
-    p.add_argument('--max-relative-error', type=float, default=.03,
-                   help='Leave out a frame whose fit misses its sparse points by more than this (median, relative)')
+    p.add_argument(
+        '--space',
+        choices=('depth', 'inverse'),
+        default='depth',
+        help='What the model predicts up to scale and shift: depth, or inverse depth (disparity)',
+    )
+    p.add_argument(
+        '--regions', type=int, default=1, help='Separate scale fits per image region (as --grounding-regions)'
+    )
+    p.add_argument(
+        '--max-relative-error',
+        type=float,
+        default=0.03,
+        help='Leave out a frame whose fit misses its sparse points by more than this (median, relative)',
+    )
     p.add_argument('--name', help='Label stored in candidate.json (default: the depth folder name)')
     a = p.parse_args(argv)
     _, points, frames = parse_model(a.model)
@@ -76,7 +87,9 @@ def main(argv: list[str] | None = None) -> dict:
         frame = cv2.imread(str(a.sequence / 'frames' / f'{number:08d}.png'), cv2.IMREAD_UNCHANGED)
         source = find_depth(a.depth_dir, number)
         if frame is None or source is None:
-            reports.append({'frame': number, 'rejected': True, 'reason': 'no working frame' if frame is None else 'no depth file'})
+            reports.append(
+                {'frame': number, 'rejected': True, 'reason': 'no working frame' if frame is None else 'no depth file'}
+            )
             continue
         height, width = frame.shape[:2]
         depth = read_depth(source)
@@ -88,24 +101,44 @@ def main(argv: list[str] | None = None) -> dict:
             mask = np.full((height, width), 255, np.uint8)
         try:
             coords, target = object_anchors(observations, points, rotation, translation, mask)
-            valid = depth[np.clip(np.rint(coords[:, 1]).astype(int), 0, height - 1),
-                          np.clip(np.rint(coords[:, 0]).astype(int), 0, width - 1)] > 0
+            valid = (
+                depth[
+                    np.clip(np.rint(coords[:, 1]).astype(int), 0, height - 1),
+                    np.clip(np.rint(coords[:, 0]).astype(int), 0, width - 1),
+                ]
+                > 0
+            )
             if valid.sum() < 30:
                 raise ValueError(f'Only {int(valid.sum())} sparse points fall on predicted depth')
             # ground() fits in the space the map is affine in and returns depth either way
             grounded, report = ground(depth, a.space, coords[valid], target[valid], a.regions)
             grounded = np.where(depth > 0, grounded, 0).astype(np.float32)
-            rejected = (not np.isfinite(report['relative_anchor_error'])) or report['relative_anchor_error'] > a.max_relative_error
+            rejected = (not np.isfinite(report['relative_anchor_error'])) or report[
+                'relative_anchor_error'
+            ] > a.max_relative_error
         except ValueError as error:
             report, rejected = {'reason': str(error)}, True
         if not rejected:
             np.save(a.output_dir / f'{number:08d}_grounded.npy', grounded)
-        reports.append({'frame': number, 'rejected': bool(rejected), 'source': source.name,
-                        **{k: (float(v) if isinstance(v, (int, float, np.floating)) else v) for k, v in report.items()}})
+        reports.append(
+            {
+                'frame': number,
+                'rejected': bool(rejected),
+                'source': source.name,
+                **{k: (float(v) if isinstance(v, (int, float, np.floating)) else v) for k, v in report.items()},
+            }
+        )
     kept = sum(not row['rejected'] for row in reports)
-    summary = {'model': a.name or a.depth_dir.name, 'imported_from': str(a.depth_dir), 'space': a.space,
-               'regions': a.regions, 'max_relative_error': a.max_relative_error, 'frames': len(reports), 'kept': kept,
-               'per_frame': reports}
+    summary = {
+        'model': a.name or a.depth_dir.name,
+        'imported_from': str(a.depth_dir),
+        'space': a.space,
+        'regions': a.regions,
+        'max_relative_error': a.max_relative_error,
+        'frames': len(reports),
+        'kept': kept,
+        'per_frame': reports,
+    }
     (a.output_dir / 'candidate.json').write_text(json.dumps(summary, indent=2) + '\n')
     print(f'{summary["model"]}: {kept}/{len(reports)} frames grounded -> {a.output_dir}')
     return summary

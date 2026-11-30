@@ -5,6 +5,7 @@ CloudCompare all expect 32-bit floats, and doubles double the file size for no
 gain at millimetre scale. Colours are written as uchar red/green/blue, which
 Blender imports as a colour attribute.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -15,8 +16,13 @@ import numpy as np
 _BLOCK = 1 << 22
 
 
-def write_ply(path: Path, points: np.ndarray, colors: np.ndarray | None = None,
-              normals: np.ndarray | None = None, triangles: np.ndarray | None = None) -> None:
+def write_ply(
+    path: Path,
+    points: np.ndarray,
+    colors: np.ndarray | None = None,
+    normals: np.ndarray | None = None,
+    triangles: np.ndarray | None = None,
+) -> None:
     """Write float32 xyz (+ normals), uchar rgb in [0, 1] input, and int32 faces."""
     points = np.asarray(points, dtype='<f4').reshape(-1, 3)
     fields = [('x', '<f4'), ('y', '<f4'), ('z', '<f4')]
@@ -55,15 +61,30 @@ def write_ply(path: Path, points: np.ndarray, colors: np.ndarray | None = None,
         if has_faces:
             triangles = np.asarray(triangles).reshape(-1, 3)
             for start in range(0, len(triangles), _BLOCK):
-                block = triangles[start:start + _BLOCK]
+                block = triangles[start : start + _BLOCK]
                 faces = np.empty(len(block), dtype=[('count', 'u1'), ('indices', '<i4', (3,))])
                 faces['count'], faces['indices'] = 3, block
                 stream.write(faces.tobytes())
 
 
-PLY_TYPES = {'float': '<f4', 'float32': '<f4', 'double': '<f8', 'float64': '<f8', 'uchar': 'u1', 'uint8': 'u1',
-             'char': 'i1', 'int8': 'i1', 'ushort': '<u2', 'uint16': '<u2', 'short': '<i2', 'int16': '<i2',
-             'uint': '<u4', 'uint32': '<u4', 'int': '<i4', 'int32': '<i4'}
+PLY_TYPES = {
+    'float': '<f4',
+    'float32': '<f4',
+    'double': '<f8',
+    'float64': '<f8',
+    'uchar': 'u1',
+    'uint8': 'u1',
+    'char': 'i1',
+    'int8': 'i1',
+    'ushort': '<u2',
+    'uint16': '<u2',
+    'short': '<i2',
+    'int16': '<i2',
+    'uint': '<u4',
+    'uint32': '<u4',
+    'int': '<i4',
+    'int32': '<i4',
+}
 
 
 def read_ply_arrays(path: Path) -> dict | None:
@@ -115,15 +136,23 @@ def read_ply_arrays(path: Path) -> dict | None:
         out['normals'] = np.stack([raw['nx'], raw['ny'], raw['nz']], 1).astype(np.float64)
     if {'red', 'green', 'blue'} <= set(fields):
         rgb = np.stack([raw['red'], raw['green'], raw['blue']], 1)
-        out['colors'] = rgb / 255. if rgb.dtype == np.uint8 else rgb.astype(np.float64)
+        out['colors'] = rgb / 255.0 if rgb.dtype == np.uint8 else rgb.astype(np.float64)
     out['triangles'] = np.zeros((0, 3), np.int32)
     if len(elements) == 2:
         props = elements[1][2]
-        if len(props) != 1 or props[0][1] != 'list' or PLY_TYPES.get(props[0][2]) != 'u1' \
-                or PLY_TYPES.get(props[0][3]) not in ('<i4', '<u4'):
+        if (
+            len(props) != 1
+            or props[0][1] != 'list'
+            or PLY_TYPES.get(props[0][2]) != 'u1'
+            or PLY_TYPES.get(props[0][3]) not in ('<i4', '<u4')
+        ):
             return None
-        faces = np.fromfile(path, dtype=[('count', 'u1'), ('indices', PLY_TYPES[props[0][3]], (3,))],
-                            count=elements[1][1], offset=offset + count * vertex_type.itemsize)
+        faces = np.fromfile(
+            path,
+            dtype=[('count', 'u1'), ('indices', PLY_TYPES[props[0][3]], (3,))],
+            count=elements[1][1],
+            offset=offset + count * vertex_type.itemsize,
+        )
         if len(faces) != elements[1][1] or (faces['count'] != 3).any():
             return None
         out['triangles'] = faces['indices'].astype(np.int32, copy=False)
@@ -133,11 +162,13 @@ def read_ply_arrays(path: Path) -> dict | None:
 def read_mesh(path: Path):
     """A legacy Open3D TriangleMesh from a PLY, through `read_ply_arrays` when it can, else Open3D's reader."""
     import open3d as o3d
+
     arrays = read_ply_arrays(path) if str(path).lower().endswith('.ply') else None
     if arrays is None:
         return o3d.io.read_triangle_mesh(str(path))
-    mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(arrays['vertices']),
-                                     o3d.utility.Vector3iVector(arrays['triangles']))
+    mesh = o3d.geometry.TriangleMesh(
+        o3d.utility.Vector3dVector(arrays['vertices']), o3d.utility.Vector3iVector(arrays['triangles'])
+    )
     if 'normals' in arrays:
         mesh.vertex_normals = o3d.utility.Vector3dVector(arrays['normals'])
     if 'colors' in arrays:
@@ -147,8 +178,13 @@ def read_mesh(path: Path):
 
 def write_mesh(path: Path, mesh) -> None:
     """Write a legacy Open3D TriangleMesh with 32-bit floats."""
-    write_ply(path, np.asarray(mesh.vertices), np.asarray(mesh.vertex_colors),
-              np.asarray(mesh.vertex_normals), np.asarray(mesh.triangles))
+    write_ply(
+        path,
+        np.asarray(mesh.vertices),
+        np.asarray(mesh.vertex_colors),
+        np.asarray(mesh.vertex_normals),
+        np.asarray(mesh.triangles),
+    )
 
 
 def write_cloud(path: Path, cloud) -> None:

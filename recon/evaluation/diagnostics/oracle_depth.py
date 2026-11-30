@@ -8,6 +8,7 @@ object-mask pixels it misses are cleared; everything else keeps the run's
 depth. Fusing the result shows how much error is left once depth is perfect,
 which separates depth error from fusion and extraction error.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -24,8 +25,9 @@ from recon.common.trajectory import load_poses
 from recon.evaluation.metrics.mesh import icp_similarity, similarity
 
 
-def reference_mesh_in_map(trajectory: Path, pose_dir: Path, reference: Path,
-                          refine_to: Path | None = None) -> o3d.geometry.TriangleMesh:
+def reference_mesh_in_map(
+    trajectory: Path, pose_dir: Path, reference: Path, refine_to: Path | None = None
+) -> o3d.geometry.TriangleMesh:
     """The reference mesh placed in the run's map frame.
 
     Placement starts from the camera-centre similarity used for scoring. With
@@ -42,26 +44,33 @@ def reference_mesh_in_map(trajectory: Path, pose_dir: Path, reference: Path,
         ours = np.asarray(o3d.io.read_triangle_mesh(str(refine_to)).sample_points_uniformly(200000).points)
         surface = np.asarray(mesh.sample_points_uniformly(200000).points)
         # 10 mm then 3 mm correspondence radii, in map units.
-        transform = icp_similarity(surface, ours, (.01 / scale, .003 / scale))
+        transform = icp_similarity(surface, ours, (0.01 / scale, 0.003 / scale))
         mesh.vertices = o3d.utility.Vector3dVector(vertices @ transform[:3, :3].T + transform[:3, 3])
     return mesh
 
 
-def reference_in_map(trajectory: Path, pose_dir: Path, reference: Path,
-                     refine_to: Path | None = None) -> o3d.t.geometry.RaycastingScene:
+def reference_in_map(
+    trajectory: Path, pose_dir: Path, reference: Path, refine_to: Path | None = None
+) -> o3d.t.geometry.RaycastingScene:
     """Ray-casting scene of reference_mesh_in_map."""
     scene = o3d.t.geometry.RaycastingScene()
-    scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(
-        reference_mesh_in_map(trajectory, pose_dir, reference, refine_to)))
+    scene.add_triangles(
+        o3d.t.geometry.TriangleMesh.from_legacy(reference_mesh_in_map(trajectory, pose_dir, reference, refine_to))
+    )
     return scene
 
 
-def render_depth(scene: o3d.t.geometry.RaycastingScene, K: np.ndarray, rotation: np.ndarray,
-                 center: np.ndarray, height: int, width: int) -> np.ndarray:
+def render_depth(
+    scene: o3d.t.geometry.RaycastingScene,
+    K: np.ndarray,
+    rotation: np.ndarray,
+    center: np.ndarray,
+    height: int,
+    width: int,
+) -> np.ndarray:
     """Z-depth of the mesh in a camera; 0 where no surface is hit."""
     v, u = np.mgrid[:height, :width].astype(np.float32)
-    directions = np.stack(((u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1],
-                           np.ones_like(u)), -1) @ rotation.T
+    directions = np.stack(((u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones_like(u)), -1) @ rotation.T
     rays = np.concatenate((np.broadcast_to(center, directions.shape), directions), -1)
     hit = scene.cast_rays(o3d.core.Tensor(rays.reshape(-1, 6).astype(np.float32)))['t_hit'].numpy()
     # Directions have unit camera-space z, so the hit distance is the z-depth.
@@ -82,8 +91,7 @@ def main() -> None:
     poses = load_poses(a.trajectory)
     intrinsics = frame_intrinsics(a.model)
     replaced = cleared = 0
-    frames = [frame for frame in sorted(poses)
-              if (a.depth_dir / f'{frame:08d}_grounded.npy').is_file()]
+    frames = [frame for frame in sorted(poses) if (a.depth_dir / f'{frame:08d}_grounded.npy').is_file()]
     for frame in bar(frames, desc='Reference depth', unit='frame'):
         path = a.depth_dir / f'{frame:08d}_grounded.npy'
         depth = np.load(path)
@@ -95,8 +103,12 @@ def main() -> None:
         replaced += int(hit.sum())
         cleared += int((mask & ~hit).sum())
         np.save(path, depth)
-    report = {'reference': str(a.reference), 'frames': len(frames),
-              'replaced_pixels': replaced, 'cleared_mask_pixels': cleared}
+    report = {
+        'reference': str(a.reference),
+        'frames': len(frames),
+        'replaced_pixels': replaced,
+        'cleared_mask_pixels': cleared,
+    }
     (a.depth_dir / 'oracle_depth.json').write_text(json.dumps(report, indent=2) + '\n')
     done(f'Reference depth: {replaced:,} pixels replaced in {len(frames)} frames')
 

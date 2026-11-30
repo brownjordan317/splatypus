@@ -19,6 +19,7 @@ Runs in the planar-Gaussian environment (gsplat):
     ~/.venvs/me566-pgsr/bin/python -m recon.surface.segment SEQUENCE --model sparse_txt \\
         --gaussians gaussians.ply --mesh scene_mesh.ply --masks MASKS --output object.ply
 """
+
 from __future__ import annotations
 
 import argparse
@@ -28,8 +29,7 @@ from pathlib import Path
 import numpy as np
 
 
-def vertex_scores(vertices: np.ndarray, means: np.ndarray, foreground: np.ndarray,
-                  neighbours: int = 8) -> np.ndarray:
+def vertex_scores(vertices: np.ndarray, means: np.ndarray, foreground: np.ndarray, neighbours: int = 8) -> np.ndarray:
     """Foreground score per vertex: an inverse-distance-weighted mean over its nearest Gaussians.
 
     Small parts were the worry here, and averaging is not what loses them: on big_ben, cuts from 1, 2,
@@ -37,10 +37,11 @@ def vertex_scores(vertices: np.ndarray, means: np.ndarray, foreground: np.ndarra
     the average for its tolerance of a single mislabelled Gaussian.
     """
     from scipy.spatial import cKDTree
+
     distance, index = cKDTree(means).query(vertices, k=neighbours, workers=-1)
-    if neighbours == 1:                    # k=1 returns flat arrays, and there is nothing to average
+    if neighbours == 1:  # k=1 returns flat arrays, and there is nothing to average
         return foreground[index].astype(np.float64)
-    weight = 1. / np.maximum(distance, 1e-9)
+    weight = 1.0 / np.maximum(distance, 1e-9)
     return (foreground[index] * weight).sum(1) / weight.sum(1)
 
 
@@ -64,12 +65,15 @@ def main() -> None:
     p.add_argument('--mesh', type=Path, required=True, help='The scene mesh to cut')
     p.add_argument('--masks', type=Path, required=True, help='Object masks, <frame>.png')
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--bias', type=float, default=1.,
-                   help='Background weight in the label solve; above 1 trades recall for precision')
-    p.add_argument('--threshold', type=float, default=.5, help='Vertex score kept as object')
+    p.add_argument(
+        '--bias',
+        type=float,
+        default=1.0,
+        help='Background weight in the label solve; above 1 trades recall for precision',
+    )
+    p.add_argument('--threshold', type=float, default=0.5, help='Vertex score kept as object')
     p.add_argument('--neighbours', type=int, default=8, help='Gaussians averaged per vertex')
-    p.add_argument('--no-largest', dest='largest', action='store_false',
-                   help='Keep every piece, not only the largest')
+    p.add_argument('--no-largest', dest='largest', action='store_false', help='Keep every piece, not only the largest')
     a = p.parse_args()
     import open3d as o3d
     import torch
@@ -89,12 +93,21 @@ def main() -> None:
     mesh = cut(mesh, score >= a.threshold, a.largest)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     o3d.io.write_triangle_mesh(str(a.output), mesh)
-    report = {'gaussians': int(len(foreground)), 'foreground_gaussians_pct': float(foreground.mean() * 100),
-              'source_faces': source_faces, 'faces': len(mesh.triangles), 'bias': a.bias,
-              'threshold': a.threshold, 'neighbours': a.neighbours, 'largest': a.largest}
+    report = {
+        'gaussians': int(len(foreground)),
+        'foreground_gaussians_pct': float(foreground.mean() * 100),
+        'source_faces': source_faces,
+        'faces': len(mesh.triangles),
+        'bias': a.bias,
+        'threshold': a.threshold,
+        'neighbours': a.neighbours,
+        'largest': a.largest,
+    }
     a.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
-    done(f'Segment: {len(mesh.triangles):,} of {source_faces:,} faces kept '
-         f'({report["foreground_gaussians_pct"]:.1f}% of Gaussians foreground) -> {a.output.name}')
+    done(
+        f'Segment: {len(mesh.triangles):,} of {source_faces:,} faces kept '
+        f'({report["foreground_gaussians_pct"]:.1f}% of Gaussians foreground) -> {a.output.name}'
+    )
 
 
 if __name__ == '__main__':

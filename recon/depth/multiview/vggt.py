@@ -4,6 +4,7 @@
 Uses VGGT's depth branch; COLMAP intrinsics and poses remain authoritative for
 fusion. Overlapping windows provide context, while each frame is saved once.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -42,11 +43,10 @@ def unpad_depth(depth: np.ndarray, original_shape: tuple[int, int]) -> np.ndarra
         resized_width = round(width * side / height / 14) * 14
     top = (side - resized_height) // 2
     left = (side - resized_width) // 2
-    crop = depth[top:top + resized_height, left:left + resized_width]
+    crop = depth[top : top + resized_height, left : left + resized_width]
     if crop.shape != (resized_height, resized_width):
         raise ValueError('Unexpected VGGT depth shape')
-    return cv2.resize(crop.astype(np.float32), (width, height),
-                      interpolation=cv2.INTER_LINEAR)
+    return cv2.resize(crop.astype(np.float32), (width, height), interpolation=cv2.INTER_LINEAR)
 
 
 def main(argv: list[str] | None = None, network=None):
@@ -54,18 +54,21 @@ def main(argv: list[str] | None = None, network=None):
     returned so the next job can."""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('sequence', type=Path)
-    p.add_argument('--model', type=Path, required=True,
-                   help='Registered COLMAP sparse_txt model')
-    p.add_argument('--grounding-regions', type=int, default=1,
-                   help='Affine-fit the depth in this many regions of position and predicted depth, blended across the image, instead of one global fit per frame (1 keeps the global fit)')
+    p.add_argument('--model', type=Path, required=True, help='Registered COLMAP sparse_txt model')
+    p.add_argument(
+        '--grounding-regions',
+        type=int,
+        default=1,
+        help='Affine-fit the depth in this many regions of position and predicted depth, blended across the image, instead of one global fit per frame (1 keeps the global fit)',
+    )
     p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--checkpoint-dir', type=Path,
-                   help='Local Hugging Face VGGT-1B snapshot; default cached model')
+    p.add_argument('--checkpoint-dir', type=Path, help='Local Hugging Face VGGT-1B snapshot; default cached model')
     p.add_argument('--window', type=int, default=16)
     p.add_argument('--step', type=int, default=8)
     p.add_argument('--max-frames', type=int)
-    p.add_argument('--images', type=Path,
-                   help='Full-resolution photos (numbered files) to feed VGGT instead of the working frames')
+    p.add_argument(
+        '--images', type=Path, help='Full-resolution photos (numbered files) to feed VGGT instead of the working frames'
+    )
     args = p.parse_args(argv)
     if args.window < 2 or args.step < 1 or args.step > args.window:
         p.error('Need window >= 2 and 1 <= step <= window')
@@ -79,19 +82,17 @@ def main(argv: list[str] | None = None, network=None):
     from vggt.models.vggt import VGGT
     from vggt.utils.load_fn import load_and_preprocess_images
 
-    checkpoint = args.checkpoint_dir or Path(snapshot_download(
-        'facebook/VGGT-1B', local_files_only=True))
+    checkpoint = args.checkpoint_dir or Path(snapshot_download('facebook/VGGT-1B', local_files_only=True))
     if not checkpoint.is_dir():
         p.error(f'Missing VGGT checkpoint directory: {checkpoint}')
     _, points, frames = parse_model(args.model)
-    frames = [frame for frame in frames
-              if (args.sequence / 'frames' / f'{frame[0]:08d}.png').is_file()]
+    frames = [frame for frame in frames if (args.sequence / 'frames' / f'{frame[0]:08d}.png').is_file()]
     if args.max_frames:
-        frames = frames[:args.max_frames]
+        frames = frames[: args.max_frames]
     if len(frames) < 2:
         p.error('Need at least two registered frames')
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    load_s = 0.
+    load_s = 0.0
     if network is None:
         started = time.perf_counter()
         # huggingface_hub prints 'Loading weights from local directory' to stdout.
@@ -110,18 +111,20 @@ def main(argv: list[str] | None = None, network=None):
     progress = bar(total=len(frames), desc='VGGT depth', unit='frame')
     spans = []
     for first in range(0, len(frames), args.step):
-        begin = max(0, min(first - (args.window - args.step) // 2,
-                           len(frames) - args.window))
+        begin = max(0, min(first - (args.window - args.step) // 2, len(frames) - args.window))
         spans.append((first, begin, min(len(frames), begin + args.window)))
 
     def window_images(begin, end):
-        paths = [full[row[0]] if args.images else args.sequence / 'frames' / f'{row[0]:08d}.png'
-                 for row in frames[begin:end]]
+        paths = [
+            full[row[0]] if args.images else args.sequence / 'frames' / f'{row[0]:08d}.png' for row in frames[begin:end]
+        ]
         return load_and_preprocess_images([str(path) for path in paths], mode='pad')
 
     def frame_inputs(number):
-        return (cv2.imread(str(args.sequence / 'frames' / f'{number:08d}.png')),
-                cv2.imread(str(args.sequence / 'masks' / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE))
+        return (
+            cv2.imread(str(args.sequence / 'frames' / f'{number:08d}.png')),
+            cv2.imread(str(args.sequence / 'masks' / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE),
+        )
 
     # The next window's images, and this window's frames and masks, are read on threads while the GPU runs: the same
     # calls on the same files, so the inputs are unchanged (2026-11-25; decoding was a third of the stage, in series).
@@ -131,8 +134,10 @@ def main(argv: list[str] | None = None, network=None):
         images = upcoming.result().cuda()
         if span + 1 < len(spans):
             upcoming = window_reader.submit(window_images, *spans[span + 1][1:])
-        inputs = {index: frame_reader.submit(frame_inputs, frames[index][0])
-                  for index in range(first, min(first + args.step, len(frames)))}
+        inputs = {
+            index: frame_reader.submit(frame_inputs, frames[index][0])
+            for index in range(first, min(first + args.step, len(frames)))
+        }
         with torch.inference_mode(), torch.autocast('cuda', dtype=torch.bfloat16):
             predicted = network(images)['depth'][0, ..., 0].float().cpu().numpy()
         del images
@@ -143,10 +148,9 @@ def main(argv: list[str] | None = None, network=None):
                 raise ValueError(f'Missing/mismatched image or mask: {number}')
             depth = unpad_depth(predicted[index - begin], image.shape[:2])
             try:
-                coords, target = object_anchors(observations, points,
-                                                rotation, translation, mask)
+                coords, target = object_anchors(observations, points, rotation, translation, mask)
                 grounded, fit = fit_regionwise(depth, coords, target, args.grounding_regions)
-                if fit['scale_share'] < .5:
+                if fit['scale_share'] < 0.5:
                     raise ValueError(f'Degenerate depth fit: {fit["scale_share"]:.3f}')
             except ValueError as error:
                 reports.append({'frame': number, 'saved': False, 'reason': str(error)})
@@ -156,16 +160,22 @@ def main(argv: list[str] | None = None, network=None):
         progress.update(min(first + args.step, len(frames)) - first)
         torch.cuda.empty_cache()
     progress.close()
-    window_reader.shutdown(); frame_reader.shutdown()
-    summary = {'method': 'VGGT-1B multiview depth, affine COLMAP object-track grounding',
-               'window': args.window, 'step': args.step,
-               'images': str(args.images) if args.images else 'working frames',
-               'registered_frames': len(frames),
-               'saved_frames': sum(bool(row['saved']) for row in reports),
-               'checkpoint': str(checkpoint), 'load_s': load_s, 'model_reused': load_s == 0.,
-               'inference_s': time.perf_counter() - inference_started, 'reports': reports}
-    (args.output_dir / 'vggt_inference.json').write_text(
-        json.dumps(summary, indent=2) + '\n')
+    window_reader.shutdown()
+    frame_reader.shutdown()
+    summary = {
+        'method': 'VGGT-1B multiview depth, affine COLMAP object-track grounding',
+        'window': args.window,
+        'step': args.step,
+        'images': str(args.images) if args.images else 'working frames',
+        'registered_frames': len(frames),
+        'saved_frames': sum(bool(row['saved']) for row in reports),
+        'checkpoint': str(checkpoint),
+        'load_s': load_s,
+        'model_reused': load_s == 0.0,
+        'inference_s': time.perf_counter() - inference_started,
+        'reports': reports,
+    }
+    (args.output_dir / 'vggt_inference.json').write_text(json.dumps(summary, indent=2) + '\n')
     done(f"VGGT depth: {summary['saved_frames']}/{len(frames)} frames grounded")
     return network
 

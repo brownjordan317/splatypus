@@ -3,13 +3,15 @@
 sequential_pairs chooses which frames to match; extract_multiscale detects
 keypoints at several scales and merges them in full-resolution pixels.
 """
+
 from __future__ import annotations
 
 import torch
 
 
-def sequential_pairs(names: list[str], overlap: int = 10, quadratic: bool = True,
-                     loop: bool = False) -> list[tuple[str, str]]:
+def sequential_pairs(
+    names: list[str], overlap: int = 10, quadratic: bool = True, loop: bool = False
+) -> list[tuple[str, str]]:
     """COLMAP's sequential matcher: nearby frames plus power-of-two jumps.
 
     Reimplements the quadratic-overlap pair selection of COLMAP's
@@ -24,7 +26,7 @@ def sequential_pairs(names: list[str], overlap: int = 10, quadratic: bool = True
     count = len(names)
     offsets = set(range(1, overlap + 1))
     if quadratic:
-        offsets |= {2 ** step for step in range(overlap)}
+        offsets |= {2**step for step in range(overlap)}
     pairs = set()
     for index in range(count):
         for offset in offsets:
@@ -46,16 +48,21 @@ def extract_multiscale(extractor, image: torch.Tensor, scales: list[float]) -> d
     """
     merged = None
     for scale in scales:
-        scaled = image if scale == 1 else torch.nn.functional.interpolate(
-            image[None], scale_factor=scale, mode='bilinear', antialias=True,
-            align_corners=False)[0]
+        scaled = (
+            image
+            if scale == 1
+            else torch.nn.functional.interpolate(
+                image[None], scale_factor=scale, mode='bilinear', antialias=True, align_corners=False
+            )[0]
+        )
         result = extractor.extract(scaled, resize=None)
-        result['keypoints'] = (result['keypoints'] + .5) / scale - .5
+        result['keypoints'] = (result['keypoints'] + 0.5) / scale - 0.5
         if merged is None:
             merged = result
             continue
         for key in ('keypoints', 'keypoint_scores', 'descriptors'):
             merged[key] = torch.cat((merged[key], result[key]), dim=1)
-    merged['image_size'] = torch.tensor(image.shape[-2:][::-1], device=image.device,
-                                        dtype=merged['image_size'].dtype)[None]
+    merged['image_size'] = torch.tensor(image.shape[-2:][::-1], device=image.device, dtype=merged['image_size'].dtype)[
+        None
+    ]
     return merged

@@ -1,4 +1,5 @@
 """The depth batch keeps each model only while queued work needs it."""
+
 from recon.depth.batch import drop_points, needs_model, plan, weights_key
 
 
@@ -22,8 +23,12 @@ def test_a_batch_drops_only_after_the_last_scan_that_needs_the_model():
 
 
 def test_moge_grounding_jobs_need_no_model_so_the_model_goes_after_the_last_inference():
-    queue = [job('moge', '--output-dir', 'a/raw'), job('moge', '--output-dir', 'a/scene', '--reuse-raw-dir', 'a/raw'),
-             job('moge', '--output-dir', 'b/raw'), job('moge', '--output-dir', 'b/scene', '--reuse-raw-dir', 'b/raw')]
+    queue = [
+        job('moge', '--output-dir', 'a/raw'),
+        job('moge', '--output-dir', 'a/scene', '--reuse-raw-dir', 'a/raw'),
+        job('moge', '--output-dir', 'b/raw'),
+        job('moge', '--output-dir', 'b/scene', '--reuse-raw-dir', 'b/raw'),
+    ]
     assert not needs_model('moge', queue[1]['argv'])
     assert drop_points('moge', queue) == {2}
 

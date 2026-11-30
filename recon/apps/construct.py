@@ -28,6 +28,7 @@ accepts boundary changes that keep at least 85% overlap.
 Outputs land in --output: mesh/ (object.ply, object.glb, scene.ply), points/,
 poses/ and metrics/ as for `make reconstruct`.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -67,24 +68,34 @@ def main() -> None:
     parser.add_argument('images', type=Path, help='Image folder or video file')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--masks', type=Path, help='Object masks named like the source images')
-    parser.add_argument('--mask-command',
-                        help='External mask generator; {frames} and {output} are substituted')
-    parser.add_argument('--complete-masks', action='store_true',
-                        help='Complete supplied masks with overlapping BiRefNet foreground')
+    parser.add_argument('--mask-command', help='External mask generator; {frames} and {output} are substituted')
+    parser.add_argument(
+        '--complete-masks', action='store_true', help='Complete supplied masks with overlapping BiRefNet foreground'
+    )
     parser.add_argument('--refine-masks', action='store_true', help='Refine supplied masks with SAM-HQ')
-    parser.add_argument('--mask-dilate', type=int, default=2,
-                        help='Grow automatic masks by this many pixels (at a 960 px frame width): a mask '
-                             'slightly too tight costs far more than one slightly too loose')
+    parser.add_argument(
+        '--mask-dilate',
+        type=int,
+        default=2,
+        help='Grow automatic masks by this many pixels (at a 960 px frame width): a mask '
+        'slightly too tight costs far more than one slightly too loose',
+    )
     parser.add_argument('--scene', action='store_true', help='No masks: reconstruct the whole scene')
     parser.add_argument('--max-edge', type=int, default=1200, help='Working-frame size')
-    parser.add_argument('--sample-fps', type=float, default=6., help='Frames per second kept from a video')
+    parser.add_argument('--sample-fps', type=float, default=6.0, help='Frames per second kept from a video')
     parser.add_argument('--start', type=float, help='Video only: first second to use')
     parser.add_argument('--end', type=float, help='Video only: last second to use (e.g. before the camera walks away)')
-    parser.add_argument('--birefnet-python', default=sys.executable,
-                        help='Interpreter for BiRefNet (its own venv, ~/.venvs/me566-birefnet, where transformers fits)')
+    parser.add_argument(
+        '--birefnet-python',
+        default=sys.executable,
+        help='Interpreter for BiRefNet (its own venv, ~/.venvs/me566-birefnet, where transformers fits)',
+    )
     parser.add_argument('--normalize-depth', type=float, default=6.5)
-    parser.add_argument('--base-only', action='store_true',
-                        help='First pass only (make reconstruct), without the final recipe\'s Gaussian pass')
+    parser.add_argument(
+        '--base-only',
+        action='store_true',
+        help='First pass only (make reconstruct), without the final recipe\'s Gaussian pass',
+    )
     parser.add_argument('make_vars', nargs='*', help='Extra NAME=value settings passed to make')
     args = parser.parse_args()
     source = args.images.resolve()
@@ -105,8 +116,9 @@ def main() -> None:
     if report_path.is_file():
         old = json.loads(report_path.read_text())
         if is_video(source):
-            changed = (old.get('video_step') != video_step(source, args.sample_fps)
-                       or old.get('video_window_s', [None, None]) != [args.start, args.end])
+            changed = old.get('video_step') != video_step(source, args.sample_fps) or old.get(
+                'video_window_s', [None, None]
+            ) != [args.start, args.end]
         else:
             current = {p.name for p in source.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES}
             changed = current != {item['source'] for item in old['mapping']}
@@ -134,16 +146,29 @@ def main() -> None:
 
     def birefnet(output: Path, *extra: str) -> Path:
         if len(list(output.glob('*.png'))) == frames and (output.parent / f'{output.name}_birefnet.json').is_file():
-            return output                                             # reuse a finished run
-        subprocess.run([args.birefnet_python, '-m', 'recon.masks.birefnet', str(sequence / 'frames'),
-                        '--output', str(output), '--dilate', str(args.mask_dilate), *extra],
-                       check=True, cwd=root, env={**os.environ, 'PYTHONPATH': str(root)})
+            return output  # reuse a finished run
+        subprocess.run(
+            [
+                args.birefnet_python,
+                '-m',
+                'recon.masks.birefnet',
+                str(sequence / 'frames'),
+                '--output',
+                str(output),
+                '--dilate',
+                str(args.mask_dilate),
+                *extra,
+            ],
+            check=True,
+            cwd=root,
+            env={**os.environ, 'PYTHONPATH': str(root)},
+        )
         return output
 
     object_mode = not args.scene
     if args.scene:
         heading('Masks', 'none: reconstructing the whole scene')
-        masks = sequence / 'masks'                                    # all-white, from prepare
+        masks = sequence / 'masks'  # all-white, from prepare
     elif not supplied.is_dir():
         heading('Masks', 'BiRefNet (salient object)')
         masks = birefnet(sequence / 'masks_birefnet')
@@ -153,10 +178,23 @@ def main() -> None:
     elif args.refine_masks:
         heading('Masks', 'SAM-HQ refinement')
         masks = sequence / 'masks_refined'
-        subprocess.run([sys.executable, '-m', 'recon.masks.sam_hq', str(sequence),
-                        '--input-masks', str(supplied), '--output-masks', str(masks),
-                        '--checkpoint', str(root / 'runs/models/sam_hq/sam_hq_vit_b.pth')],
-                       check=True, cwd=root, stdout=subprocess.DEVNULL)
+        subprocess.run(
+            [
+                sys.executable,
+                '-m',
+                'recon.masks.sam_hq',
+                str(sequence),
+                '--input-masks',
+                str(supplied),
+                '--output-masks',
+                str(masks),
+                '--checkpoint',
+                str(root / 'runs/models/sam_hq/sam_hq_vit_b.pth'),
+            ],
+            check=True,
+            cwd=root,
+            stdout=subprocess.DEVNULL,
+        )
     else:
         masks = supplied
     # The Makefile reads full-resolution images from DATA/SCENE/image (and treats it as the
@@ -164,24 +202,42 @@ def main() -> None:
     image = sequence / 'image'
     if not image.exists():
         image.symlink_to('full', target_is_directory=True)
-    if report_path.stat().st_mtime < image.stat().st_mtime:            # sequence.json stays newer than its images, but a
-        os.utime(report_path)                                         # resumed run must not make finished stages stale
-    make_vars = [f'SCENE={sequence.name}', f'SEQ_ROOT={output}', f'RUN={output}', f'DATA={output}',
-                 f'MASKS={masks}',
-                 f'NORMALIZE_DEPTH={args.normalize_depth}',
-                 f'OBJECT_TSDF={"fine" if object_mode else "scene"}',
-                 *([f'LANDMARK_MASKS={masks}'] if object_mode else []), *args.make_vars]
+    if report_path.stat().st_mtime < image.stat().st_mtime:  # sequence.json stays newer than its images, but a
+        os.utime(report_path)  # resumed run must not make finished stages stale
+    make_vars = [
+        f'SCENE={sequence.name}',
+        f'SEQ_ROOT={output}',
+        f'RUN={output}',
+        f'DATA={output}',
+        f'MASKS={masks}',
+        f'NORMALIZE_DEPTH={args.normalize_depth}',
+        f'OBJECT_TSDF={"fine" if object_mode else "scene"}',
+        *([f'LANDMARK_MASKS={masks}'] if object_mode else []),
+        *args.make_vars,
+    ]
     root = Path(__file__).resolve().parents[2]
-    subprocess.run(['make', '--no-print-directory', '-C', str(root), *make_vars,
-                    'reconstruct' if args.base_only else 'recipe'],
-                   check=True, env=os.environ.copy())
-    mask_source = ('none (scene)' if args.scene else 'BiRefNet' if not supplied.is_dir() else
-                   ('mask folder' if args.masks is not None else 'mask command')
-                   + (' + BiRefNet completion' if args.complete_masks else '')
-                   + (' + SAM-HQ' if args.refine_masks else ''))
-    result = {'source': str(source), 'object_mode': object_mode, 'masks': mask_source, 'make_vars': make_vars,
-              'recipe': 'base' if args.base_only else 'final',
-              'meshes': sorted(str(p) for p in (output / 'mesh').glob('*') if p.suffix in ('.ply', '.glb'))}
+    subprocess.run(
+        ['make', '--no-print-directory', '-C', str(root), *make_vars, 'reconstruct' if args.base_only else 'recipe'],
+        check=True,
+        env=os.environ.copy(),
+    )
+    mask_source = (
+        'none (scene)'
+        if args.scene
+        else 'BiRefNet'
+        if not supplied.is_dir()
+        else ('mask folder' if args.masks is not None else 'mask command')
+        + (' + BiRefNet completion' if args.complete_masks else '')
+        + (' + SAM-HQ' if args.refine_masks else '')
+    )
+    result = {
+        'source': str(source),
+        'object_mode': object_mode,
+        'masks': mask_source,
+        'make_vars': make_vars,
+        'recipe': 'base' if args.base_only else 'final',
+        'meshes': sorted(str(p) for p in (output / 'mesh').glob('*') if p.suffix in ('.ply', '.glb')),
+    }
     (output / 'construction.json').write_text(json.dumps(result, indent=2) + '\n')
     done(f"Construct: {'object' if object_mode else 'scene'} reconstruction in {output}")
 

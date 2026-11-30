@@ -17,6 +17,7 @@ point clouds show their point colours. Uncoloured geometry is shaded by
 height. The settings panel (lighting, point size, background) is on the right;
 mouse: left drag rotates, right drag pans, wheel zooms.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -31,7 +32,7 @@ import open3d as o3d
 def height_colours(points: np.ndarray) -> np.ndarray:
     z = points[:, 2]
     t = (z - z.min()) / max(float(np.ptp(z)), 1e-12)
-    return np.stack((t, .3 + .4 * (1 - abs(2 * t - 1)), 1 - t), axis=1)
+    return np.stack((t, 0.3 + 0.4 * (1 - abs(2 * t - 1)), 1 - t), axis=1)
 
 
 def load(path: Path):
@@ -71,8 +72,16 @@ def ply_size(path: Path) -> str:
     return f"{counts.get('vertex', 0):,} points"
 
 
-SNAP_LEAKS = ('GTK_PATH', 'GTK_EXE_PREFIX', 'GTK_IM_MODULE_FILE', 'GDK_PIXBUF_MODULE_FILE', 'GDK_PIXBUF_MODULEDIR',
-              'GIO_MODULE_DIR', 'GSETTINGS_SCHEMA_DIR', 'LOCPATH')
+SNAP_LEAKS = (
+    'GTK_PATH',
+    'GTK_EXE_PREFIX',
+    'GTK_IM_MODULE_FILE',
+    'GDK_PIXBUF_MODULE_FILE',
+    'GDK_PIXBUF_MODULEDIR',
+    'GIO_MODULE_DIR',
+    'GSETTINGS_SCHEMA_DIR',
+    'LOCPATH',
+)
 
 
 def clean_environment(environment: dict) -> dict:
@@ -84,7 +93,7 @@ def clean_environment(environment: dict) -> dict:
     clean = {k: v for k, v in environment.items() if k not in SNAP_LEAKS and not k.startswith('SNAP')}
     for key, value in environment.items():
         if key.endswith('_VSCODE_SNAP_ORIG'):
-            name = key[:-len('_VSCODE_SNAP_ORIG')]
+            name = key[: -len('_VSCODE_SNAP_ORIG')]
             clean.pop(key, None)
             if value:
                 clean[name] = value
@@ -115,9 +124,16 @@ def main() -> None:
         os.execve(command[0], command, clean_environment(dict(os.environ)))
     geometry, summary = load(a.path)
     print(f'{a.path.name}: {summary}')
-    o3d.visualization.draw(geometry, title=f'{a.path.name}: {summary}',
-                           show_skybox=False, bg_color=(1., 1., 1., 1.), point_size=a.point_size,
-                           show_ui=True, width=1600, height=1000)
+    o3d.visualization.draw(
+        geometry,
+        title=f'{a.path.name}: {summary}',
+        show_skybox=False,
+        bg_color=(1.0, 1.0, 1.0, 1.0),
+        point_size=a.point_size,
+        show_ui=True,
+        width=1600,
+        height=1000,
+    )
 
 
 if __name__ == '__main__':

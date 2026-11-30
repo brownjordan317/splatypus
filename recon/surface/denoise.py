@@ -13,6 +13,7 @@ Denoising", IEEE TVCG 2007).
 Neighbours are faces sharing a vertex; the spatial scale is the mean edge length (--spatial in those units) and
 the range scale --range in normal difference. Vertex colours are carried through unchanged.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -23,7 +24,7 @@ import numpy as np
 import open3d as o3d
 import os
 
-os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')   # before any CUDA allocation
+os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')  # before any CUDA allocation
 import torch
 
 from recon.common.ply import read_ply_arrays, write_ply
@@ -39,7 +40,7 @@ def face_geometry(vertices: np.ndarray, faces: np.ndarray):
     return corners.mean(1), normal, area
 
 
-_SLICE = 1 << 22      # faces per slice for per-face geometry; keeps the (faces, 3, 3) corner array to ~300 MB
+_SLICE = 1 << 22  # faces per slice for per-face geometry; keeps the (faces, 3, 3) corner array to ~300 MB
 
 
 def _slices(count):
@@ -70,7 +71,7 @@ def _normals(vertices, faces):
 
 
 def _mean_edge(vertices, faces):
-    total = 0.
+    total = 0.0
     for part in _slices(len(faces)):
         f = faces[part]
         total += float(torch.linalg.vector_norm(vertices[f] - vertices[torch.roll(f, 1, dims=1)], dim=2).sum())
@@ -90,7 +91,7 @@ class Neighbours:
         flat = faces.reshape(-1)
         order = torch.argsort(flat, stable=True)
         self.faces, self.chunk = faces, chunk
-        self.incident = (order // 3).to(torch.int32 if len(faces) < 2 ** 31 else torch.int64)
+        self.incident = (order // 3).to(torch.int32 if len(faces) < 2**31 else torch.int64)
         del order
         self.start = torch.zeros(vertex_count + 1, dtype=torch.int64, device=faces.device)
         self.start[1:] = torch.cumsum(torch.bincount(flat, minlength=vertex_count), 0)
@@ -103,7 +104,8 @@ class Neighbours:
             begin, count = self.start[corner], self.start[corner + 1] - self.start[corner]
             owner = torch.repeat_interleave(rows.repeat_interleave(3), count)
             offset = torch.arange(int(count.sum()), device=faces.device) - torch.repeat_interleave(
-                torch.cumsum(count, 0) - count, count)
+                torch.cumsum(count, 0) - count, count
+            )
             j = self.incident[torch.repeat_interleave(begin, count) + offset].long()
             keep = j != owner
             i, j = owner[keep], j[keep]
@@ -117,14 +119,16 @@ def filter_normals(vertices, faces, neighbours, spatial, sigma_r, iterations):
     sigma_s = spatial * _mean_edge(vertices, faces)
     centres, normals, areas = _geometry(vertices, faces)
     for _ in range(iterations):
-        blended = areas[:, None] * normals                                   # the face itself, weight 1 in range
+        blended = areas[:, None] * normals  # the face itself, weight 1 in range
         for i, j, share in neighbours:
             distance = torch.linalg.vector_norm(centres[i] - centres[j], dim=1)
             difference = torch.linalg.vector_norm(normals[i] - normals[j], dim=1)
-            weight = areas[j] * torch.exp(-(distance / sigma_s) ** 2 / 2) * torch.exp(-(difference / sigma_r) ** 2 / 2)
+            weight = (
+                areas[j] * torch.exp(-((distance / sigma_s) ** 2) / 2) * torch.exp(-((difference / sigma_r) ** 2) / 2)
+            )
             blended.index_add_(0, i, (weight / share)[:, None] * normals[j])
         blended /= torch.clamp(torch.linalg.vector_norm(blended, dim=1, keepdim=True), min=1e-20)
-        normals = blended                                     # in place: two face arrays at a time, not three
+        normals = blended  # in place: two face arrays at a time, not three
         del blended
     return normals
 
@@ -151,8 +155,9 @@ def update_vertices(vertices, faces, target, iterations):
         # Freezing a flipped face's vertices can leave a neighbour half-moved and flipped in turn, so repeat until
         # no face is inside out.
         for _ in range(20):
-            flipped = torch.cat([(_normals(candidate, faces[part]) * before[part]).sum(1) < 0
-                                 for part in _slices(len(faces))])
+            flipped = torch.cat(
+                [(_normals(candidate, faces[part]) * before[part]).sum(1) < 0 for part in _slices(len(faces))]
+            )
             if not bool(flipped.any()):
                 break
             frozen = torch.zeros(len(vertices), dtype=torch.bool, device=vertices.device)
@@ -168,17 +173,18 @@ def _device(faces: int, vertices: int) -> tuple[str, int]:
     Resident at the peak (the normal filter): faces (int64) and the vertex -> face index (int32), 36 bytes a face;
     centres, normals, the blended sum (3 float64 each) and areas, 80; the vertices and their copy, 48 a vertex."""
     resident = faces * 116 + vertices * 48
-    per_pair = 200                                                               # one listed neighbour's float64 work
+    per_pair = 200  # one listed neighbour's float64 work
     if torch.cuda.is_available():
-        cached = torch.cuda.memory_reserved() - torch.cuda.memory_allocated()   # torch's own cache is free to us
-        free = (torch.cuda.mem_get_info()[0] + cached) * .85 - resident
-        if free > 2 ** 30:
-            return 'cuda', max(1024, int(free / per_pair / 20))                 # ~20 listed pairs per face
+        cached = torch.cuda.memory_reserved() - torch.cuda.memory_allocated()  # torch's own cache is free to us
+        free = (torch.cuda.mem_get_info()[0] + cached) * 0.85 - resident
+        if free > 2**30:
+            return 'cuda', max(1024, int(free / per_pair / 20))  # ~20 listed pairs per face
     return 'cpu', 1 << 20
 
 
-def denoise(vertices, faces, spatial=1., range_=.2, normal_iterations=4, vertex_iterations=10, device=None,
-            chunk=None):
+def denoise(
+    vertices, faces, spatial=1.0, range_=0.2, normal_iterations=4, vertex_iterations=10, device=None, chunk=None
+):
     """Returns the moved vertices and the faces, consistently oriented first: these meshes have about 1% of
     faces wound against their neighbours, and a flipped normal among the neighbours would steer the filter.
 
@@ -195,20 +201,20 @@ def denoise(vertices, faces, spatial=1., range_=.2, normal_iterations=4, vertex_
     except torch.OutOfMemoryError as error:
         if device == 'cpu':
             raise
-        torch.cuda.empty_cache()                                  # the estimate was short: same filter on the CPU
+        torch.cuda.empty_cache()  # the estimate was short: same filter on the CPU
         print(f'denoise: GPU out of memory ({str(error).splitlines()[0]}); running on the CPU', flush=True)
         last_device = 'cpu (GPU out of memory)'
         return _denoise(vertices, faces, spatial, range_, normal_iterations, vertex_iterations, 'cpu', 1 << 20), faces
 
 
-last_device = None   # where the last denoise() ran, for the summary
+last_device = None  # where the last denoise() ran, for the summary
 
 
 def _denoise(vertices, faces, spatial, range_, normal_iterations, vertex_iterations, device, chunk):
     v = torch.from_numpy(np.ascontiguousarray(vertices, dtype=np.float64)).to(device)
     f = torch.from_numpy(faces).to(device)
     with torch.no_grad():
-        neighbours = Neighbours(f, len(v), chunk)                    # first: its sort is the largest temporary
+        neighbours = Neighbours(f, len(v), chunk)  # first: its sort is the largest temporary
         target = filter_normals(v, f, neighbours, spatial, range_, normal_iterations)
         del neighbours
         if device != 'cpu':
@@ -221,10 +227,10 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('mesh', type=Path)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--spatial', type=float, default=1., help='Spatial scale, in mean edge lengths')
+    p.add_argument('--spatial', type=float, default=1.0, help='Spatial scale, in mean edge lengths')
     # Chosen by eye on jeep's hood and convertible's cockpit: 0.35 with 10 / 20 iterations merged the hood's studs
     # into ridges, because a reconstructed stud is a low bump the size of the noise; these keep them as bumps.
-    p.add_argument('--range', type=float, default=.2, help='Normal-difference scale; smaller keeps more creases')
+    p.add_argument('--range', type=float, default=0.2, help='Normal-difference scale; smaller keeps more creases')
     p.add_argument('--normal-iterations', type=int, default=4)
     p.add_argument('--vertex-iterations', type=int, default=10)
     a = p.parse_args()
@@ -238,7 +244,7 @@ def main() -> None:
             arrays['colors'] = np.asarray(mesh.vertex_colors)
         del mesh
     vertices, faces = arrays['vertices'], arrays['triangles']
-    colours = arrays['colors'] if 'colors' in arrays else np.full((len(vertices), 3), .7)
+    colours = arrays['colors'] if 'colors' in arrays else np.full((len(vertices), 3), 0.7)
     del arrays
     with spinner(f'Denoising {len(faces):,} faces'):
         out, faces = denoise(vertices, faces, a.spatial, a.range, a.normal_iterations, a.vertex_iterations)
@@ -250,11 +256,23 @@ def main() -> None:
     result.compute_vertex_normals()
     result.triangle_normals = o3d.utility.Vector3dVector()
     write_ply(a.output, out, colours, np.asarray(result.vertex_normals), faces)
-    a.output.with_suffix('.json').write_text(json.dumps({
-        'method': 'bilateral normal filtering (Zheng et al. 2011) + vertex update (Sun et al. 2007)',
-        'spatial': a.spatial, 'range': a.range, 'normal_iterations': a.normal_iterations,
-        'vertex_iterations': a.vertex_iterations, 'faces': int(len(faces)),
-        'device': last_device, 'moved_median': moved_median, 'moved_p99': moved_p99}, indent=2) + '\n')
+    a.output.with_suffix('.json').write_text(
+        json.dumps(
+            {
+                'method': 'bilateral normal filtering (Zheng et al. 2011) + vertex update (Sun et al. 2007)',
+                'spatial': a.spatial,
+                'range': a.range,
+                'normal_iterations': a.normal_iterations,
+                'vertex_iterations': a.vertex_iterations,
+                'faces': int(len(faces)),
+                'device': last_device,
+                'moved_median': moved_median,
+                'moved_p99': moved_p99,
+            },
+            indent=2,
+        )
+        + '\n'
+    )
     done(f'Denoised {len(faces):,} faces, vertices moved median {moved_median:.5f}')
 
 

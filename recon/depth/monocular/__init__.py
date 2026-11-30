@@ -1,2 +1,1 @@
-"""Single-image depth: MoGe-3 inference and grounding.
-"""
+"""Single-image depth: MoGe-3 inference and grounding."""

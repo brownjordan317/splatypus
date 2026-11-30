@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Similarity-aligned camera position error for a MobileBrick sequence."""
+
 from __future__ import annotations
 
 import argparse
@@ -11,8 +12,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 
-def evaluate(trajectory: Path, pose_dir: Path,
-             landmarks: Path | None = None, mesh: Path | None = None) -> dict:
+def evaluate(trajectory: Path, pose_dir: Path, landmarks: Path | None = None, mesh: Path | None = None) -> dict:
     estimates, references = [], []
     with trajectory.open(newline="") as stream:
         for row in csv.DictReader(stream):
@@ -30,19 +30,17 @@ def evaluate(trajectory: Path, pose_dir: Path,
     reference = np.asarray(references, np.float64)
     estimate_center = estimated.mean(axis=0)
     reference_center = reference.mean(axis=0)
-    u, singular, vt = np.linalg.svd(
-        (estimated - estimate_center).T @ (reference - reference_center))
-    reflection = np.diag([1., 1., np.linalg.det(u @ vt)])
+    u, singular, vt = np.linalg.svd((estimated - estimate_center).T @ (reference - reference_center))
+    reflection = np.diag([1.0, 1.0, np.linalg.det(u @ vt)])
     rotation = u @ reflection @ vt
-    scale = float(np.sum(singular * np.diag(reflection)) /
-                  np.sum((estimated - estimate_center) ** 2))
+    scale = float(np.sum(singular * np.diag(reflection)) / np.sum((estimated - estimate_center) ** 2))
     aligned = (estimated - estimate_center) @ rotation * scale + reference_center
     errors = np.linalg.norm(aligned - reference, axis=1)
     summary = {
         "localized_frames": len(errors),
         "similarity_scale": scale,
         "median_position_error_m": float(np.median(errors)),
-        "rmse_position_error_m": float(np.sqrt(np.mean(errors ** 2))),
+        "rmse_position_error_m": float(np.sqrt(np.mean(errors**2))),
         "p90_position_error_m": float(np.percentile(errors, 90)),
         "max_position_error_m": float(np.max(errors)),
     }
@@ -51,8 +49,7 @@ def evaluate(trajectory: Path, pose_dir: Path,
             header_lines = 0
             while stream.readline().strip() != "end_header":
                 header_lines += 1
-        points = np.loadtxt(landmarks, skiprows=header_lines + 1,
-                            usecols=(0, 1, 2))
+        points = np.loadtxt(landmarks, skiprows=header_lines + 1, usecols=(0, 1, 2))
         with mesh.open("rb") as stream:
             vertex_count = None
             while True:
@@ -84,8 +81,7 @@ def main() -> None:
     args = parser.parse_args()
     if (args.landmarks is None) != (args.mesh is None):
         parser.error("--landmarks and --mesh must be provided together")
-    summary = evaluate(args.trajectory, args.pose_dir,
-                       args.landmarks, args.mesh)
+    summary = evaluate(args.trajectory, args.pose_dir, args.landmarks, args.mesh)
     result = json.dumps(summary, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

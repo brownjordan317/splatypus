@@ -15,6 +15,7 @@ so the result has reference poses and reference intrinsics. A run with a radial 
 estimated lens, since Tanks and Temples publishes poses but no intrinsics, and its model is undistorted as the pose stage does. The final text
 model is rescaled to the prepared sequence's frames, as the pose stage does.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -48,7 +49,6 @@ def database_cameras(database: Path) -> str:
     return '\n'.join(lines) + '\n'
 
 
-
 def reference_images(images: list, pose_dir: Path, scale: float, skip_missing: bool = False) -> list[str]:
     """COLMAP images.txt lines with each database image's reference pose (pose_dir/NNNNNN.txt, camera-to-world, metres),
     converted to world-to-camera in the estimated map's units (metres / scale). With skip_missing, an image without a pose
@@ -59,31 +59,42 @@ def reference_images(images: list, pose_dir: Path, scale: float, skip_missing: b
         if skip_missing and not path.is_file():
             continue
         c2w = np.loadtxt(path)
-        rotation = c2w[:3, :3].T                        # world-to-camera
-        center = c2w[:3, 3] / scale                     # metres to estimated map units
+        rotation = c2w[:3, :3].T  # world-to-camera
+        center = c2w[:3, 3] / scale  # metres to estimated map units
         translation = -rotation @ center
         qx, qy, qz, qw = Rotation.from_matrix(rotation).as_quat()
         lines.append(f'{image_id} {qw} {qx} {qy} {qz} {" ".join(map(str, translation))} {camera_id} {name}\n\n')
     return lines
 
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--estimated', type=Path, required=True,
-                   help='Estimated pose folder (database.db, sparse_txt, export/trajectory.csv)')
+    p.add_argument(
+        '--estimated',
+        type=Path,
+        required=True,
+        help='Estimated pose folder (database.db, sparse_txt, export/trajectory.csv)',
+    )
     p.add_argument('--pose-dir', type=Path, required=True, help='Reference NNNNNN.txt camera-to-world')
-    p.add_argument('--frames', type=Path, required=True,
-                   help='Images the database features were detected on')
-    p.add_argument('--sequence', type=Path, required=True,
-                   help='Prepared sequence whose frames/ the output model is scaled to')
+    p.add_argument('--frames', type=Path, required=True, help='Images the database features were detected on')
+    p.add_argument(
+        '--sequence', type=Path, required=True, help='Prepared sequence whose frames/ the output model is scaled to'
+    )
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--colmap', type=Path, default=Path('colmap'))
-    p.add_argument('--skip-missing', action='store_true',
-                   help='Leave photos without a reference pose file out of the model, as unregistered frames (2026-11-30: '
-                        'Tanks and Temples Courthouse, whose reference trajectory misregisters frames 291-401 and 794-880)')
-    p.add_argument('--refine', action='store_true',
-                   help='After triangulating, bundle-adjust the poses (and the points) to the photos with the intrinsics '
-                        'held fixed (the focal sets the object\'s size; a free principal point only trades off against '
-                        'rotation, and gained nothing on scan37)')
+    p.add_argument(
+        '--skip-missing',
+        action='store_true',
+        help='Leave photos without a reference pose file out of the model, as unregistered frames (2026-11-30: '
+        'Tanks and Temples Courthouse, whose reference trajectory misregisters frames 291-401 and 794-880)',
+    )
+    p.add_argument(
+        '--refine',
+        action='store_true',
+        help='After triangulating, bundle-adjust the poses (and the points) to the photos with the intrinsics '
+        'held fixed (the focal sets the object\'s size; a free principal point only trades off against '
+        'rotation, and gained nothing on scan37)',
+    )
     a = p.parse_args()
     _, _, _, scale, _ = similarity(a.estimated / 'export/trajectory.csv', a.pose_dir)
     a.output.mkdir(parents=True, exist_ok=True)
@@ -96,45 +107,99 @@ def main() -> None:
     init.mkdir(exist_ok=True)
     # a run with a radial lens keeps its refined lens in radial_txt; the database only holds the initial guess
     radial = a.estimated / 'radial_txt'
-    (init / 'cameras.txt').write_text((radial / 'cameras.txt').read_text() if radial.is_dir() else database_cameras(database))
+    (init / 'cameras.txt').write_text(
+        (radial / 'cameras.txt').read_text() if radial.is_dir() else database_cameras(database)
+    )
     lines = reference_images(images, a.pose_dir, scale, a.skip_missing)
     (init / 'images.txt').write_text(''.join(lines))
     (init / 'points3D.txt').write_text('')
     env = os.environ.copy()
     sparse = a.output / 'sparse' / '0'
     sparse.mkdir(parents=True, exist_ok=True)
-    subprocess.run([str(a.colmap), 'point_triangulator', '--database_path', str(database),
-                    '--image_path', str(a.frames), '--input_path', str(init),
-                    '--output_path', str(sparse)], check=True, env=env,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    subprocess.run(
+        [
+            str(a.colmap),
+            'point_triangulator',
+            '--database_path',
+            str(database),
+            '--image_path',
+            str(a.frames),
+            '--input_path',
+            str(init),
+            '--output_path',
+            str(sparse),
+        ],
+        check=True,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.STDOUT,
+    )
     if a.refine:
         refined = a.output / 'sparse' / 'refined'
         refined.mkdir(parents=True, exist_ok=True)
-        subprocess.run([str(a.colmap), 'bundle_adjuster', '--input_path', str(sparse), '--output_path', str(refined),
-                        '--BundleAdjustment.refine_focal_length', '0', '--BundleAdjustment.refine_principal_point', '0',
-                        '--BundleAdjustment.refine_extra_params', '0', '--BundleAdjustment.refine_extrinsics', '1'],
-                       check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        subprocess.run(
+            [
+                str(a.colmap),
+                'bundle_adjuster',
+                '--input_path',
+                str(sparse),
+                '--output_path',
+                str(refined),
+                '--BundleAdjustment.refine_focal_length',
+                '0',
+                '--BundleAdjustment.refine_principal_point',
+                '0',
+                '--BundleAdjustment.refine_extra_params',
+                '0',
+                '--BundleAdjustment.refine_extrinsics',
+                '1',
+            ],
+            check=True,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+        )
         sparse = refined
     text = a.output / 'sparse_txt'
     text.mkdir(exist_ok=True)
-    subprocess.run([str(a.colmap), 'model_converter', '--input_path', str(sparse),
-                    '--output_path', str(text), '--output_type', 'TXT'], check=True, env=env,
-                   stdout=subprocess.DEVNULL)
-    if radial.is_dir():                                 # as the pose stage does: a pinhole model with undistorted observations
+    subprocess.run(
+        [
+            str(a.colmap),
+            'model_converter',
+            '--input_path',
+            str(sparse),
+            '--output_path',
+            str(text),
+            '--output_type',
+            'TXT',
+        ],
+        check=True,
+        env=env,
+        stdout=subprocess.DEVNULL,
+    )
+    if radial.is_dir():  # as the pose stage does: a pinhole model with undistorted observations
         from recon.cameras.lens import undistort_model
+
         undistorted = a.output / 'undistorted_txt'
         undistort_model(text, undistorted)
         shutil.rmtree(text)
         undistorted.rename(text)
     working_width = cv2.imread(str(sorted((a.sequence / 'frames').glob('*.png'))[0])).shape[1]
-    camera_width = int(next(line for line in (text / 'cameras.txt').read_text().splitlines()
-                            if line and not line.startswith('#')).split()[2])
+    camera_width = int(
+        next(
+            line for line in (text / 'cameras.txt').read_text().splitlines() if line and not line.startswith('#')
+        ).split()[2]
+    )
     if camera_width != working_width:
         rescale_text_model(text, working_width / camera_width)
     summary = json.loads((a.estimated / 'summary.json').read_text())
-    summary.update(model='reference poses' + (', bundle-adjusted with focal fixed' if a.refine else '')
-                   + ', re-triangulated LightGlue matches',
-                   map_units_per_metre=1 / scale, registered_model=str(sparse))
+    summary.update(
+        model='reference poses'
+        + (', bundle-adjusted with focal fixed' if a.refine else '')
+        + ', re-triangulated LightGlue matches',
+        map_units_per_metre=1 / scale,
+        registered_model=str(sparse),
+    )
     (a.output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
     print(json.dumps(summary, indent=2))
 

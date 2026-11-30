@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Keep full-scene depth while using refined object depth inside tracked masks."""
+
 from __future__ import annotations
 
 import argparse
@@ -36,17 +37,25 @@ def main() -> None:
         selected = (mask > 127) & np.isfinite(obj) & (obj > 0)
         combined = np.where(selected, obj, scene).astype('float32')
         np.save(a.output_dir / f'{frame}_grounded.npy', combined)
-        records.append({'frame': frame, 'object_pixels': int(selected.sum()),
-                        'median_object_depth_change': float(np.median(
-                            np.abs(obj[selected] - scene[selected])) if selected.any() else 0)})
+        records.append(
+            {
+                'frame': frame,
+                'object_pixels': int(selected.sum()),
+                'median_object_depth_change': float(
+                    np.median(np.abs(obj[selected] - scene[selected])) if selected.any() else 0
+                ),
+            }
+        )
     if not records:
         p.error('No mask PNGs found')
-    summary = {'frames': len(records), 'scene_depth_dir': str(a.scene_depth_dir),
-               'object_depth_dir': str(a.object_depth_dir),
-               'masks_dir': str(a.masks_dir),
-               'median_object_depth_change_map_units': float(np.median(
-                   [x['median_object_depth_change'] for x in records])),
-               'per_frame': records}
+    summary = {
+        'frames': len(records),
+        'scene_depth_dir': str(a.scene_depth_dir),
+        'object_depth_dir': str(a.object_depth_dir),
+        'masks_dir': str(a.masks_dir),
+        'median_object_depth_change_map_units': float(np.median([x['median_object_depth_change'] for x in records])),
+        'per_frame': records,
+    }
     (a.output_dir / 'hybrid_depth.json').write_text(json.dumps(summary, indent=2) + '\n')
     done(f"Combined depth: {summary['frames']} frames")
 

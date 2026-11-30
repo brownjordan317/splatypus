@@ -10,6 +10,7 @@ to a pinhole one with undistorted observations (recon.cameras.lens), before the 
 """
 from __future__ import annotations
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import fcntl
 import json
@@ -153,17 +154,27 @@ def main() -> None:
             parser.error('--scales must be in (0, 1]')
         features = {}
         scales = {}
+        for name in names:
+            if sources and sources.get(int(Path(name).stem)) is None:
+                parser.error(f'No feature frame for {name} in {args.feature_frames}')
+
+        def read(name):
+            working = load_image(image_dir / name)
+            return working, (load_image(sources[int(Path(name).stem)]) if sources else working)
+
+        # Frames are read on threads, up to 8 ahead, while the GPU detects keypoints: the same reads, so the features
+        # are unchanged (2026-11-25; 16 s of Truck's reading ran in series with detection).
+        reader, prefetch = ThreadPoolExecutor(4), 8
+        loads = [reader.submit(read, name) for name in names[:prefetch]]
         with torch.inference_mode():
-            for name in bar(names, desc=f'{args.features} keypoints', unit='img'):
-                working = load_image(image_dir / name)
-                image = working
-                if sources:
-                    source = sources.get(int(Path(name).stem))
-                    if source is None:
-                        parser.error(f'No feature frame for {name} in {args.feature_frames}')
-                    image = load_image(source)
+            for index, name in enumerate(bar(names, desc=f'{args.features} keypoints', unit='img')):
+                if index + prefetch < len(names):
+                    loads.append(reader.submit(read, names[index + prefetch]))
+                working, image = loads[index].result()
+                loads[index] = None
                 scales[name] = image.shape[-1] / working.shape[-1]
                 features[name] = extract_multiscale(extractor, image.to(args.device), detect_scales)
+        reader.shutdown()
         raw_matches = args.output / 'lightglue_raw_matches.txt'
         pair_counts = []
         blocks = []

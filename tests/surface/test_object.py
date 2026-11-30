@@ -76,3 +76,37 @@ def test_edge_band_lets_edge_views_abstain_only_with_enough_clear_views(tmp_path
     # With fewer clear views than clear_min, every view votes again.
     positive, visible = visible_mask_votes(point, masks, depths, poses, {f: K for f in poses}, edge_band=2, clear_min=4, **args)
     assert (positive[0], visible[0]) == (3, 6)
+
+
+def test_gpu_votes_match_cpu_votes_bit_for_bit(tmp_path: Path, monkeypatch):
+    """The GPU vote (frame_votes_gpu: cuBLAS projection, Triton fused-multiply-add bilinear) counts exactly what the
+    cv2 path counts, on surface points whose visibility sits near the depth tolerance."""
+    import pytest
+    import torch
+    from recon.surface import object as module
+    if not module._gpu_votes():
+        pytest.skip('needs CUDA and Triton')
+    rng = np.random.default_rng(3)
+    height, width = 120, 160
+    K = np.array([[150., 0, 80.2], [0, 152., 60.4], [0, 0, 1]])
+    depth = cv2.GaussianBlur((rng.random((height, width)) * 2 + 2).astype('float32'), (0, 0), 4)
+    # Points back-projected from the depth, then jittered about the tolerance (6% of depth, at least 0.12).
+    v, u = np.mgrid[2:height - 3:.37, 2:width - 3:.41]
+    z = cv2.remap(depth, u.astype('float32'), v.astype('float32'), cv2.INTER_LINEAR).ravel()
+    z = z * (1 + rng.normal(0, .05, z.shape))
+    points = np.stack([(u.ravel() - K[0, 2]) * z / K[0, 0], (v.ravel() - K[1, 2]) * z / K[1, 1], z], 1)
+    poses, intrinsics = {}, {}
+    for frame in range(4):
+        angle = .02 * frame
+        rotation = np.array([[np.cos(angle), 0, np.sin(angle)], [0, 1, 0], [-np.sin(angle), 0, np.cos(angle)]])
+        poses[frame], intrinsics[frame] = (rotation, rng.normal(0, .01, 3)), K
+        mask = (cv2.GaussianBlur(rng.random((height, width)).astype('float32'), (0, 0), 6) > .5).astype(np.uint8) * 255
+        cv2.imwrite(str(tmp_path / f'{frame:08d}.png'), mask)
+        np.save(tmp_path / f'{frame:08d}_grounded.npy', depth)
+    for band in (0., 3.):
+        gpu = visible_mask_votes(points, tmp_path, tmp_path, poses, intrinsics, .06, .12, edge_band=band, clear_share=.5)
+        monkeypatch.setenv('OBJECT_VOTES_CPU', '1')
+        cpu = visible_mask_votes(points, tmp_path, tmp_path, poses, intrinsics, .06, .12, edge_band=band, clear_share=.5)
+        monkeypatch.delenv('OBJECT_VOTES_CPU')
+        assert 0 < cpu[1].sum() < 4 * len(points)                       # some, not all, views see each point
+        assert all((a == b).all() and a.dtype == b.dtype for a, b in zip(gpu, cpu))

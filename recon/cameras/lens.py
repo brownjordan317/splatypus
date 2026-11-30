@@ -15,6 +15,7 @@ are no empty borders. COLMAP puts pixel centres at +0.5 and OpenCV at integers; 
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -55,17 +56,21 @@ def undistort_points(points: np.ndarray, focal: float, new_focal: float, width: 
     return out.reshape(-1, 2) + .5
 
 
+THREADS = 8   # images are independent and OpenCV releases the GIL: the same pixels in less wall time (2026-11-12)
+
+
 def resize_image_dir(source: Path, target: Path, width: int, height: int) -> int:
     """Resize every image in `source` to width x height (area averaging, as prepare.py makes working frames), so
     working frames are undistorted at full resolution and resampled once."""
     target.mkdir(parents=True, exist_ok=True)
-    count = 0
-    for path in sorted(source.iterdir()):
-        if path.suffix.lower() in ('.png', '.jpg', '.jpeg'):
-            image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-            cv2.imwrite(str(target / path.name), cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA))
-            count += 1
-    return count
+    paths = [path for path in sorted(source.iterdir()) if path.suffix.lower() in ('.png', '.jpg', '.jpeg')]
+
+    def one(path):
+        image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        cv2.imwrite(str(target / path.name), cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA))
+    with ThreadPoolExecutor(THREADS) as pool:
+        list(pool.map(one, paths))
+    return len(paths)
 
 
 def undistort_image_dir(source: Path, target: Path, focal_ratio: float, new_focal_ratio: float, k1: float, k2: float,
@@ -73,22 +78,25 @@ def undistort_image_dir(source: Path, target: Path, focal_ratio: float, new_foca
     """Resample every image in `source` to the undistorted camera; focals are given relative to image width so one
     lens serves every resolution. Masks are resampled nearest-neighbour."""
     target.mkdir(parents=True, exist_ok=True)
-    maps, count = {}, 0
-    for path in sorted(source.iterdir()):
-        if path.suffix.lower() not in ('.png', '.jpg', '.jpeg'):
-            continue
-        image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-        height, width = image.shape[:2]
-        if (width, height) not in maps:
+    paths = [path for path in sorted(source.iterdir()) if path.suffix.lower() in ('.png', '.jpg', '.jpeg')]
+    maps = {}
+
+    def remap_for(width, height):
+        if (width, height) not in maps:          # computed once per size; a racing duplicate computes identical maps
             K = np.array([[focal_ratio * width, 0, width / 2], [0, focal_ratio * width, height / 2], [0, 0, 1.]])
             P = np.array([[new_focal_ratio * width, 0, width / 2], [0, new_focal_ratio * width, height / 2], [0, 0, 1.]])
             maps[width, height] = cv2.initUndistortRectifyMap(opencv(K), np.array([k1, k2, 0, 0.]), None, opencv(P),
                                                               (width, height), cv2.CV_32FC1)
-        mx, my = maps[width, height]
+        return maps[width, height]
+
+    def one(path):
+        image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        mx, my = remap_for(image.shape[1], image.shape[0])
         out = cv2.remap(image, mx, my, cv2.INTER_NEAREST if nearest else cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         cv2.imwrite(str(target / path.name), out)
-        count += 1
-    return count
+    with ThreadPoolExecutor(THREADS) as pool:
+        list(pool.map(one, paths))
+    return len(paths)
 
 
 def radial_camera(model: Path) -> tuple[int, int, float, float, float]:

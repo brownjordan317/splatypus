@@ -79,6 +79,9 @@ def trajectory_alignment(ours: dict[int, np.ndarray], reference: list[np.ndarray
     target = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(np.array([reference[f][:3, 3] for f in frames])))
     target.transform(gt_transform)
     pairs = o3d.utility.Vector2iVector(np.array([[i, i] for i in range(len(frames))]))
+    # RANSAC samples at random, so without a fixed seed each run starts ICP from a slightly different alignment and the
+    # F-score varies by about 0.002 between runs of the same mesh (2026-11-12); a fixed seed makes scoring reproducible
+    o3d.utility.random.seed(0)
     result = registration.registration_ransac_based_on_correspondence(
         source, target, pairs, .2, registration.TransformationEstimationPointToPoint(True), 6,
         criteria=registration.RANSACConvergenceCriteria(100000, .999))

@@ -1,32 +1,83 @@
-# Calibrated object reconstruction
+<p align="center"><img src="paper/figures/logo/splatypus_256.png" alt="Splatypus logo" width="160"></p>
 
-This project reconstructs one rigid object from a calibrated image sequence. The supported offline path matches each frame to its sequential neighbours with full-image SuperPoint + LightGlue and solves COLMAP poses with the dataset's fixed per-frame intrinsics, then uses MoGe-3 for per-image depth, multiview refinement inside the object, full-scene TSDF fusion, and mask votes to extract the object. The calibrated benchmark path also applies a cross-view depth check; its measured benefits vary by scene. It is an offline reconstruction pipeline, not a live SLAM tracker.
+# Splatypus: calibration-free surface reconstruction from photographs
 
-The MobileBrick benchmark supplies per-frame intrinsics, RGB images, and object masks. Reference poses and meshes are used only by `make evaluate`. The model's scale comes from monocular reconstruction; benchmark millimeter values use similarity alignment to the reference poses and do not prove independent absolute scale.
+Splatypus turns a folder of photographs or a video into a mesh. It needs no calibration, poses or depth sensor. It
+estimates the cameras and lens itself (SuperPoint + LightGlue matching, COLMAP). Depth comes from several networks
+(VGGT, Depth Anything 3, MoGe, π³), photometric fusion and our own GPU plane search. A planar Gaussian fit then refines
+that depth against every photo. An evidence anchor removes unsupported background, and a tiled TSDF meshes the result.
+It is an offline pipeline, not a live SLAM tracker. The method and every result are in the paper (`paper/main.tex`,
+supplement `paper/supplementary.tex`); `docs/PIPELINE.md` is the engineering reference and `docs/LOG.md` the dated record
+of every measurement.
 
-## Run
+**Any depth network can be added.** Each depth source enters only as a candidate, trusted per pixel by its own agreement
+across views and with the current fit, with no weight tuned per model. Adding π³, MoGe, Depth Anything 3 and VGGT to the
+final recipe changed no development score beyond the measured noise, on 14 of 14 scene and camera-protocol pairs; removing
+the strongest source (the plane search) cost all 8 Tanks and Temples pairs; and a better source (the laser scan, as a
+diagnosis) raised Barn by 7.9 F. Bringing your own model takes one command and one `make` variable: see
+[Adding a depth model](#adding-a-depth-model).
 
-Create a Python environment with CUDA-enabled PyTorch if you need MoGe-3 inference and LightGlue on the GPU. COLMAP is a separate executable. From the project root:
+**Results** (DTU Chamfer, Tanks and Temples F-score; every result under both camera protocols: cameras estimated from the
+images, and the dataset's calibrated or reference cameras):
+- **DTU, the 12 test scans:** mean Chamfer 0.436 mm with the calibrated cameras, 0.699 mm with ours. The shape after a
+  scaled alignment is the same under both protocols; the gap is scale.
+- **Tanks and Temples:** above PGSR (re-run on the same machine, same evaluation) on Truck, Ignatius, Caterpillar and
+  Meetingroom under both protocols, and on Courthouse with our cameras (42.28 against 28.57). It trails PGSR on Barn.
+
+To reconstruct your own capture, run `make construct /path/to/images` (see [Reconstruct your own capture](#reconstruct-your-own-capture)).
+Every number and figure in the paper maps to a script in [`experiments/`](experiments/README.md). The base stages were first
+developed on MobileBrick, which is no longer a benchmark here; that history is in `docs/LOG.md`.
+
+## Quick start
+
+Needs a CUDA GPU, Python with CUDA-enabled PyTorch, and COLMAP 3.9.1 (`~/.local/colmap-3.9.1`, or set `COLMAP=`). From the
+project root:
 
 ```bash
-make setup                         # one-time downloads and Python dependencies
-make download                      # one-time MobileBrick download
-make prepare                       # half-resolution RGB, masks, and calibration
-make reconstruct TSDF_DEVICE=cuda  # offline once models and data are cached
-make evaluate                      # compare with the reference scan
-make benchmark                     # reconstruct and evaluate all 18 test scenes
-make test
+make setup                          # one-time: Python dependencies and model weights
+make setup-gaussian                 # one-time: the gsplat environment for the Gaussian fit
+make construct /path/to/images      # photos or a video -> mesh (cameras, depth, the final recipe, meshing)
+make test                           # the unit tests
 ```
 
-`TSDF_DEVICE` defaults to `cuda`; use `TSDF_DEVICE=cpu` with a CPU-only Open3D build. The Makefile detects the local `/tmp/colmap-local/usr/bin/colmap` installation if present; otherwise set `COLMAP=/path/to/colmap`. For a different MobileBrick scene, set `SCENE=scene_name`. To use an explicit MoGe checkpoint, set `MOGE_CHECKPOINT=/path/to/model.pt`. `make status` prints the selected masks and mesh path. Completed stages are reused. When you change the mask directory, run `make rebuild-object MASKS=/path/to/masks` so the hybrid depths and meshes are regenerated. Set `RUN=/path/to/dir` to write a scene's outputs somewhere other than beside its prepared sequence.
+`make construct` runs the whole method of the paper: cameras and lens from the images, the first pass (VGGT, Depth
+Anything 3 and MoGe depth, photometric fusion and refinement, the cross-view check), then the final recipe (`make recipe`:
+consensus check, π³ seed, covisible plane search, SAM 3 outlines, the planar Gaussian fit with its gated depth
+candidates, the evidence anchor on whole scenes) and the tiled TSDF. The mesh lands in `runs/scans/<name>/mesh/`. Each
+stage and option is described in [docs/PIPELINE.md](docs/PIPELINE.md).
 
-`make benchmark` reconstructs and scores every downloaded scene with the default pipeline (VGGT and DA3 object depth chosen per region by photometric evidence, MoGe depth for the background) and its supplied masks, so scenes are compared on equal terms. Each scene's outputs and log go under `runs/real/mobilebrick_sweep/` (set `BENCH_ROOT` to change this), a failed scene does not stop the sweep, and `summary_object.md` (and `.csv`; `summary_object_dtu.md` for DTU) there tabulate pose error, surface error, coverage, and open edges per scene. Set `BENCH_SCENES="jeep audi"` to run a subset, and `BENCH_SCORES_ONLY=1` to skip texture and point clouds when only the scores are wanted. Two scenes run at once (`BENCH_JOBS=2`): GPU stages take turns through a lock file while the other scene's COLMAP mapping runs on the CPU, which cut four scenes from about 400 s to 265 s. DTU is prepared once with `make prepare-dtu` (sources under `DTU_SOURCE`, default `/media/megrad/Data_Storage1/datasets/dtu`). For DTU, add `DATA=runs/real/dtu_dataset SEQ_ROOT=runs/real/dtu_benchmark PER_FRAME_FOCAL=`; the tables then report chamfer, accuracy, and completeness. DTU's robot-arm camera has a fixed lens, so it is run with one shared focal length: per-frame focal invents drift there (scan24 chamfer 0.64 mm shared vs 1.37 mm per-frame), while it helps MobileBrick's phone captures.
+## Adding a depth model
 
-Every table also reports **shape** metrics. The official scores place the mesh using a similarity fitted to our camera centres. From RGB alone, absolute scale cannot be known, and a 1% focal or scale offset otherwise reads as millimetres of surface error. The shape metrics refine that placement, scale included, by fitting the surface itself (ICP), then score again: *Shape median/p90* for MobileBrick and *Shape chamfer* for DTU, which uses the official protocol after refinement. *Size error* is the scale that refinement removed; it is positive when our object comes out too large. Use the official columns to compare with published results, and the shape columns to judge geometry. On the current sweeps, MobileBrick's median surface error is 1.87 mm against a shape median of 0.72 mm, and DTU's median chamfer is 0.68 mm against a shape chamfer of 0.57 mm.
+Any network that predicts per-photo depth (or disparity), at any scale and resolution, can be added as one more
+candidate for the final Gaussian fit, without code changes:
 
-MobileBrick accuracy is measured from points sampled on our mesh to the reference **surface** (its triangles). Before 2026-10-10 it was measured to the nearest reference *vertex*. The reference meshes are remeshed at about 1 mm edges, so that scored even the reference itself at 0.38 mm median and 0.56 mm p90, and hid gains below that floor. All MobileBrick numbers in this README use the corrected metric. Coverage (reference vertices within 10 mm) and the DTU metric are unaffected.
+1. Build a run with `KEEP_INTERMEDIATE=1` (for example `make construct /path/to/images KEEP_INTERMEDIATE=1`), so its
+   working frames and camera solve stay on disk.
+2. Run your model on the working frames, `RUN/prepared/frames/<frame>.png`, and save one map per frame with the same
+   stem: `MY_DEPTH/<frame>.npy` (or `.npz`, 16-bit `.png`, `.tif`, `.exr`). Zero or invalid values mean "no depth".
+3. Import it, which grounds every frame to the camera solve's sparse points exactly as the built-in networks are
+   grounded (a robust scale-and-shift fit; frames that miss the points by more than 3% are left out):
+   ```bash
+   python3 -m recon.depth.import_depth RUN/prepared MY_DEPTH --model RUN/poses/sparse_txt --output-dir RUN/depth/mine
+   #   add --space inverse for disparity-like output
+   ```
+4. Give it to the final pass, beside the two default candidates (the plane search and the consensus depth):
+   ```bash
+   rm -rf RUN/depth/final RUN/depth/final_anc RUN/recipe.json     # retrain the final pass with the new candidate
+   make construct /path/to/images RECIPE_PRIORS='mine=RUN/depth/mine'
+   ```
+   Several models: `RECIPE_PRIORS='a=DIR_A b=DIR_B'`.
 
-On MobileBrick the estimated focal is about 1.5% longer than the dataset's phone-reported value, yet the shape after scaled alignment is the same with either focal (jeep, audi, convertible and big_ben agree within 0.04 mm). The offset only changes overall size. Per-frame focal estimates follow the phone's real focus breathing, about a 1.6% range within a capture (median correlation 0.82).
+Every candidate meets the same gates (agreement across neighbouring views, closeness to the current fit), so a model
+that is wrong somewhere loses its vote there instead of pulling the surface off; see the paper's method section and
+`--prior*` in [docs/PIPELINE.md](docs/PIPELINE.md). The format the fit reads is `<frame>_grounded.npy` in map units,
+which any other tool may also write directly.
+
+## Reproducing the paper
+
+[`experiments/README.md`](experiments/README.md) maps every table and figure in `paper/main.tex` to the script that
+produced it, with the data and environments they need. Build the paper with `latexmk -pdf main.tex supplementary.tex`
+in `paper/`.
 
 ### Progress output
 
@@ -34,81 +85,24 @@ Every stage prints a coloured `▶ <stage>` label, then tqdm bars for per-frame 
 
 ### Output layout
 
-Single-scene runs write to `runs/real/mobilebrick_runs/<scene>/` (DTU: `runs/real/dtu_runs/<scan>/`; `RUN=dir` overrides), separate from the prepared inputs. After the last target on the command line finishes, intermediates are deleted and each scene keeps only:
+`make construct` writes to `runs/scans/<name>/` (benchmark scenes to the `RUN=dir` you give), separate from the prepared inputs. After the last target on the command line finishes, intermediates are deleted and each scene keeps only:
 
 ```text
 <run>/
   mesh/       finished meshes for Blender: object.ply (the object) and scene.ply (full scene
               with background); comparison arms add moge*, vggt_full*, dense*
   points/     coloured point clouds with normals: object.ply and scene.ply
-  metrics/    poses.json and object.json against MobileBrick references, object_dtu.json against DTU
+  metrics/    benchmark scores (object_dtu.json for DTU; Tanks and Temples scores are written by its scorer)
   poses/      sparse_txt/ (cameras, poses, sparse points), export/trajectory.csv, export_object/landmarks.ply
 ```
+
+Every score from every run is gathered into one table, `runs/scores.csv` (`python3 -m recon.evaluation.scores` refreshes it; rows of deleted runs are kept). Load it with `pandas.read_csv('runs/scores.csv')`.
 
 Object meshes are about 1-5 MB. Full-scene meshes are 10-60 MB each. They keep only surface that at least `SCENE_MIN_VIEWS=3` frames observed; surface seen by one or two frames was mostly floaters and ray-aligned shards at the capture's edge. They also drop pieces smaller than 5% of the main surface and fill tears up to four TSDF voxels across, without smoothing. Raise `SCENE_MIN_VIEWS` (for example to 5) for a cleaner but smaller scene; on jeep the object mesh was identical at 1, 3, and 5. Set `SCENE_MESHES=` (empty) to skip the full-scene meshes.
 
 Point clouds come from the consistency-filtered depth. A pixel is kept only if at least three other views see a surface at the same depth (within 1%). Kept pixels are averaged into voxels: 1/500 of the object's diagonal for `object.ply` and four times that for `scene.ply`, so each cloud is roughly 0.5-1M points (about 10-25 MB) at any map scale. The object cloud uses the same mask vote as the object mesh. It is slightly noisier but more complete. On jeep it scored a 0.90 mm median against the 0.77 mm mesh, but covered 81% of the reference within 2 mm against 70%. On DTU scan24 its chamfer was 0.81 mm against the mesh's 0.66 mm, with better completeness (0.59 against 0.73 mm). Set `POINT_CLOUDS=` (empty) to skip them.
 
-All final PLYs use 32-bit float positions and normals plus 8-bit RGB vertex colours. Open3D's default doubles made files twice as large. In Blender, colours import as a colour attribute: set the viewport shading colour to *Attribute*, or feed a *Color Attribute* node into Base Color. Pruned stages count as done, so rerunning a finished scene rebuilds nothing. Set `KEEP_INTERMEDIATE=1` to keep `depth/` (per-frame depth maps for each stage), `work/` (full-scene and uncleaned object meshes), and the COLMAP database. Run several targets in one command (`make reconstruct reconstruct-vggt`) so shared stages are computed once before pruning. Over many scenes, `make benchmark` runs every scene's depth models in one process first (each model loaded once for the whole batch and dropped after the last scene that needs it; `--no-depth-batch` turns this off), and each run's `depth/depth_batch.json` reports model loading and inference time separately. `make construct` uses the same `poses/`, `depth/`, `work/`, `mesh/` names but keeps its intermediates.
-
-## Fusing depth models (default; `FUSION=` turns it off)
-
-`make reconstruct` adds DA3-Giant depth (input resolution 756, `DA3_RES`), conditioned on our COLMAP cameras, to VGGT's. All depth and camera models read the original photos, not the downsized working frames (`MODEL_IMAGES`). It then picks between the two region by region (`recon/depth/fusion/filter.py`). Each candidate's depth is scored by how well 9×9 full-resolution image patches match across six neighbouring views (normalized cross-correlation, best three views averaged). Scores are pooled over 17×17 working pixels, and every object pixel takes the depth of the winner. A single patch is too weak to decide; pooled over a region, the evidence holds. DA3 and the fusion add about 10–20 s per scene.
-
-Why it works: on the development scenes (jeep, audi, convertible, big_ben), giving the pipeline perfect depth halves the shape error, while perfect poses change nothing. That holds on all 18 MobileBrick scenes (`make stage-ranking`). VGGT and DA3 are about equally accurate but often wrong in different places. Choosing the better model per pixel with hindsight would close most of the gap; the photometric filter recovers a real part of it without hindsight:
-
-| Scene | Shape median / p90, VGGT only (`FUSION=`) | With fusion |
-|---|---|---|
-| jeep | 0.49 / 1.62 mm | 0.39 / 1.32 mm |
-| audi | 0.65 / 1.73 | 0.57 / 1.54 |
-| convertible | 0.98 / 3.29 | 0.86 / 3.10 |
-| big_ben | 1.23 / 3.93 | 0.95 / 3.04 |
-
-On the full benchmarks (`runs/real/*_sweep`, with the earlier runs kept in `*_sweep_nofusion`), fusion improved 17 of 18 MobileBrick scenes. The median shape error went from 0.862 to 0.772 mm and p90 from 3.26 to 3.05 mm; the nine scenes not used in development improved like the four that were. On DTU, which played no part in its development, 11 of 15 scans improved. The mean chamfer went from 0.965 to 0.916 mm and the median from 0.762 to 0.699 mm. scan63 and scan83, already the hardest, got worse (1.37 to 1.49 mm and 2.05 to 2.17 mm).
-
-After the choice, a photometric plane sweep (`recon/depth/fusion/refine.py`, on by default, `REFINE=` skips it) fine-tunes each object pixel within ±0.6% of its depth in 13 steps. Each step is scored like the choice, the scores are averaged over 15×15 working pixels, and the best step is interpolated between neighbouring steps. A pixel only moves if the images prefer the new depth by a margin. The neighbouring views are taken 10–35° away rather than closest: big_ben's 127 frames are only about 3° apart, and at that angle a millimetre of depth moves a patch by a fraction of a pixel. On the development scenes it lowered the shape median by 6–16% (big_ben 0.94 to 0.85 mm, audi 0.57 to 0.48 mm). The p90 improved on three scenes and worsened on convertible (3.11 to 3.36 mm), a glossy car whose reflections mislead patch matching. On the full benchmarks (fusion alone kept in `*_sweep_norefine`) it lowered the MobileBrick median shape error from 0.772 to 0.723 mm (17 of 18 scenes) and p90 from 3.05 to 2.80 mm. The p90 worsened on 5 scenes: aston, boat, camera, london_bus and satellite. On DTU it lowered the mean chamfer from 0.916 to 0.884 mm, the median from 0.699 to 0.679 mm and the mean shape chamfer from 0.658 to 0.601 mm, improving 11 of 15 scans; the other four are within 0.01 mm. Tilting patches to the surface normal (`--slanted`, on) made no measurable difference.
-
-The object surface then comes from a confidence-weighted object TSDF (`recon/surface/weighted_tsdf.py`; `OBJECT_TSDF=scene` restores extraction from the scene TSDF). Each depth pixel counts by how well VGGT and DA3 agree there and by its viewing angle. Surface still needs three observing frames, so the weights change the average but never delete surface, and the band narrows to 0.06 map units. DA3 now runs at 756 px (`DA3_RES`).
-
-On the full benchmarks (previous default in `*_sweep_v2`), MobileBrick improved on 16 of 18 scenes:
-- F-score at 1 mm: 50.4% to 53.5%
-- F-score at 2 mm: 72.4% to 74.6%
-- recall at 1 mm: 42.8% to 46.7%
-
-DTU's shape chamfer improved on all 15 scans (mean 0.601 to 0.515 mm). The official numbers stayed flat (DTU mean chamfer 0.884 to 0.889 mm), because they place the mesh using our estimated cameras, and that placement error now outweighs the remaining shape error. A tighter cross-view check (1% instead of 3%, `CONSISTENCY_TOLERANCE`) and a robust second averaging pass in the object volume then raised the MobileBrick F-score at 1 mm to 54.1%, the shape median to 0.671 mm, and the DTU shape chamfer to 0.505 mm (`*_sweep_v3` holds the runs before this change). MobileBrick tables report precision, recall and F-score at 1 and 2 mm after shape alignment. Accuracy-only scores reward deleting difficult surface; the F-score does not.
-
-Single-image models (Depth Pro, Depth Anything V2, Marigold) were tested as extra candidates and removed. Their papers claim sharper edges and finer detail, but measured per region (outline, depth jumps, steep, textured, flat) none beat VGGT anywhere, and fine-scale (high-pass) detail is within 0.1–0.3 mm for every model. The filter picks them for under 1% of pixels, so they are left out of the default fusion. Smooth per-frame correction fields, even fitted to the true depth, recover only about 40% of the depth gap, so the remaining error is not smooth distortion.
-
-## Optimising against every photo (`make refine-gaussian`, optional)
-
-The default pipeline predicts depth one frame at a time and fuses the results. A second pass can instead fit one
-3D model to all the photos at once: Gaussian surfels are seeded from the first pass's checked depth and point
-clouds, then optimised until their renderings reproduce every image (colour, surface-normal agreement, and
-cross-view geometric and patch consistency), and depth is re-exported from the fitted model. The object mesh is
-then rebuilt from that depth. This is our own implementation on `gsplat` (Apache-2.0), following PGSR's published
-losses and weights; no PGSR code is used, so the geometry path stays free of its research-only licence.
-Each photo also gets a learned brightness gain and offset (exposure compensation, on by default), so lighting that
-changes between photos is not mistaken for shape.
-
-```bash
-make setup-gaussian                  # one-off: the gsplat environment
-make refine-gaussian SCENE=jeep RUN=runs/real/jeep KEEP_INTERMEDIATE=1
-```
-
-It needs `KEEP_INTERMEDIATE=1` (it reads the first pass's depth and points) and adds about 80–100 s per scene.
-Measured against the PGSR baseline on all 18 MobileBrick scenes, same base run and meshing for each:
-
-| Mean over 18 scenes | Default pipeline | + PGSR (baseline) | + this pass |
-| --- | --- | --- | --- |
-| F-score @ 1 mm | 53.91 | 57.28 | **59.84** |
-| Official F1 @ 2.5 mm | 65.02 | 66.50 | **68.03** |
-| Official chamfer (mm) | 5.76 | 5.92 | **5.75** |
-| Shape median (mm) | 0.71 | 0.64 | **0.56** |
-| Added time per scene | — | 117–142 s | 78–97 s |
-
-It is at least the PGSR baseline's F-score @ 1 mm on 17 of the 18 scenes. It is kept opt-in because it needs its
-own environment; see [docs/PIPELINE.md](docs/PIPELINE.md) for the two scenes where it loses coarse completeness
-against the default pipeline and why.
+All final PLYs use 32-bit float positions and normals plus 8-bit RGB vertex colours. Open3D's default doubles made files twice as large. In Blender, colours import as a colour attribute: set the viewport shading colour to *Attribute*, or feed a *Color Attribute* node into Base Color. Pruned stages count as done, so rerunning a finished scene rebuilds nothing. Set `KEEP_INTERMEDIATE=1` to keep `depth/` (per-frame depth maps for each stage), `work/` (full-scene and uncleaned object meshes), and the COLMAP database. Run several targets in one command (`make reconstruct reconstruct-vggt`) so shared stages are computed once before pruning. Over many scenes, `make benchmark` runs every scene's depth models in one process first (each model loaded once for the whole batch and dropped after the last scene that needs it; `--no-depth-batch` turns this off), and each run's `depth/depth_batch.json` reports model loading and inference time separately. `make construct` uses the same `poses/`, `depth/`, `work/`, `mesh/` names and also prunes `depth/` and `work/` at the end unless `KEEP_INTERMEDIATE=1` (this said it kept them until 2026-11-24; it did not).
 
 ## Watertight, textured asset (`make asset`, optional)
 
@@ -152,7 +146,7 @@ Gaussians and 2% mirrored; judge accuracy on the photographed share. `--mirror-f
 step, which helps little on an asymmetric object and costs some sharpness, so it is off by default.
 
 Both stages need the gsplat environment (`make setup-gaussian`) and libigl; see
-[docs/PIPELINE.md](docs/PIPELINE.md) for the methods that did not work, including hole filling and
+[docs/LOG.md](docs/LOG.md) for the methods that did not work, including hole filling and
 Poisson reconstruction, which both leave the mesh open.
 
 ### Texture bake and highlights
@@ -175,7 +169,7 @@ The cut (`recon/surface/segment.py`) labels every Gaussian in closed form — th
 the labels, so the optimum decouples per Gaussian (after FlashSplat, reimplemented) — in a few seconds on
 the existing fit, and writes `mesh/object_segmented.ply`. Not the default: across the four development
 scenes it averages about +0.3 official F1 over a same-day masked run, with the strict F@1 netting to zero
-and big_ben losing thin surface for a reason not yet found (docs/PIPELINE.md).
+and big_ben losing thin surface for a reason not yet found (docs/LOG.md).
 
 ## Reconstruct your own capture
 
@@ -186,16 +180,16 @@ make construct /path/to/images        # or: make construct video.mp4, or SCAN=pa
 ```
 
 The capture is prepared under `runs/scans/<name>/prepared/`:
-- **Frames:** an image folder is sorted numerically. A video is sampled at `SCAN_FPS` (default 6), keeping the sharpest frame of each window.
+- **Frames:** an image folder is sorted numerically. A video is sampled at `SCAN_FPS` (default 6), keeping the sharpest frame of each window. `SCAN_START=` / `SCAN_END=` (seconds) use only part of a video, e.g. `SCAN_END=58` to drop the camera walking away at the end.
 - **Working frames** are resized to at most `SCAN_MAX_EDGE` (1200).
 - **Full-resolution copies** go to `full/`, for feature matching, photometric fusion and texture.
 
-The same `make reconstruct` used for the benchmarks then runs on it: cameras, depth, fusion and refinement, cross-view check, TSDF, cleanup, point clouds and texture. Outputs land in `runs/scans/<name>/` (`SCAN_OUTPUT` changes this): `mesh/object.ply`, `mesh/object.glb` (textured), `mesh/scene.ply` and `points/`.
+The final recipe used for the benchmarks then runs on it (`make recipe`): cameras, depth, fusion and refinement, cross-view check and point clouds, then the consensus check, π³ seed, plane searches, SAM 3 object outlines and the Gaussian pass, on whole-scene captures (`--scene`) an evidence check that drops depth no view's stereo supports (sky, open background), and finally TSDF, cleanup, point clouds and texture from the Gaussian pass's depth. It needs the gsplat environment (`make setup-gaussian`) and SAM 3's (`~/.venvs/me566-sam3`, `SAM3_PYTHON`). On a 60 s phone video the recipe adds about 40 minutes to the first pass. `SCAN_BASE_ONLY=1` stops at the first pass (`make reconstruct`, meshes straight from the fused depth): much faster, but on the test capture the object came out patchy where the recipe gave a closed, smooth shell. Outputs land in `runs/scans/<name>/` (`SCAN_OUTPUT` changes this): `mesh/object.ply`, `mesh/object.glb` (textured), `mesh/scene.ply` and `points/`.
 
 A capture's COLMAP scale is arbitrary, while the pipeline's settings are in map units. So the camera model is rescaled until the median scene depth is 6.5 units (`NORMALIZE_DEPTH`), about where MobileBrick and DTU sit. The mesh still has **arbitrary scale**.
 
 Object masks:
-- **By default**, [BiRefNet](https://github.com/ZhengPeng7/BiRefNet) masks the most prominent object in every frame (`prepared/masks_birefnet/`). That suits a capture centred on one object; see [Automatic masks](#automatic-masks-birefnet) for how it compares with hand-made masks.
+- **By default**, [BiRefNet](https://github.com/ZhengPeng7/BiRefNet) masks the most prominent object in every frame (`prepared/masks_birefnet/`). It runs in its own environment, `~/.venvs/me566-birefnet` (`BIREFNET_PYTHON`; torch 2.7.1+cu128, transformers 5.21.0, huggingface_hub 2.3.0, timm 1.0.30), falling back to the main Python. `prepared/masks/` holds all-white placeholders used only for whole-scene depth; the object masks are the folder named above (or `masks_supplied/`). That suits a capture centred on one object; see [Automatic masks](#automatic-masks-birefnet) for how it compares with hand-made masks.
 - **`SCAN_MASKS=/path/to/masks`:** your own masks, one binary mask per source image with the same file stem (image folders). Supply masks when the most prominent thing in view is not the object you want, or is only part of it.
 - **`SCAN_MASK_COMMAND='program {frames} {output}'`:** any external mask generator (a video object segmentation tool, for example). It runs once, with `{frames}` replaced by the prepared frames folder and `{output}` by the folder it must fill with one binary `NNNNNNNN.png` per frame. This also works for videos.
 - **`SCAN_COMPLETE_MASKS=1`:** fills in parts your masks miss (a tracker dropping wheels, say) with BiRefNet foreground that overlaps them. Other prominent things in view are left out.
@@ -245,28 +239,24 @@ BiRefNet beat the dataset masks on 12 MobileBrick scenes (convertible +4.5 F@1, 
 
 **Stray pieces.** A mask that covers something else for a few frames (BiRefNet took a chair for the object in four big_ben frames) passes the per-point mask vote, because those few views agree, and leaves a separate piece in the mesh. Object extraction therefore drops pieces masked in fewer than a quarter as many views as the main piece (`OBJECT_SUPPORT`, default .25; 0 turns it off). On big_ben the chair was masked in 8 views and the tower in 53. With the dataset masks the filter changed no scene by more than 0.2 F@1 on MobileBrick or 0.01 mm chamfer on DTU.
 
-## Measured London bus result
-
-The best measured mesh is the SAM-HQ mask variant at the path above. With 57 registered images, SuperPoint + LightGlue camera centers had **1.665 mm median** error after similarity alignment to the reference poses. The extracted object mesh had **1.439 mm median / 5.004 mm 90th-percentile** sampled surface distance, **97.73%** reference vertex coverage within 10 mm, and **3,090** boundary edges. The supplied-mask extraction from the same scene mesh had **1.521 / 5.834 mm**, **97.81%** coverage, and **2,344** boundary edges. These are different tradeoffs between surface accuracy and open edges; the measured best surface accuracy uses SAM-HQ.
-
-The full-scene integration maps each MoGe depth pixel through the frame's calibrated intrinsics and optimized COLMAP pose. It rejects large relative depth jumps before TSDF fusion. Object extraction projects scene faces into multiple views, checks depth visibility, and retains faces supported by masks. Mask voting can itself introduce open boundaries. There is no claimed online loop closure or metric-scale guarantee.
-
 ## Code layout
 
 The code is one package per pipeline component, in pipeline order. Each package's `__init__.py` describes it, and `tests/` mirrors the layout.
 
 | Path | Component |
 |---|---|
-| `recon/inputs/` | 1. Inputs: `mobilebrick/` (download, prepare), `dtu/` (prepare), `capture/` (your own image folder or video); `gso/` and `synthetic/` (download scanned objects and Poly Haven environments, render them into MobileBrick-style training captures) |
+| `recon/inputs/` | 1. Inputs: `capture/` (your own image folder or video), `dtu/` (prepare), `mobilebrick/` (the first development benchmark, kept for its history) |
 | `recon/masks/` | 2. Object segmentation: `birefnet` (automatic masks, or completion of supplied ones), `sam_hq` (optional boundary refinement of supplied masks) |
 | `recon/cameras/` | 3. Calibration and poses: `matching` (SuperPoint + LightGlue), `sfm` (COLMAP), `solve` (stage entry point), `export`, `reference` (reference-pose substitution) |
-| `recon/depth/` | 4. Depth: `grounding` (fit to sparse points), `monocular/` (MoGe-3), `multiview/` (VGGT, DA3, VGGT-Ω adapter), `fusion/` (photometric selection between models and plane-sweep refinement), `combine`, `consistency` |
-| `recon/surface/` | 5. Fusion and extraction: `tsdf`, `weighted_tsdf`, `object` (mask votes), `clean`, `components`, `points`, `texture` |
+| `recon/depth/` | 4. Depth: `grounding` (fit to sparse points), `import_depth` (any model's depth as a candidate), `monocular/` (MoGe-3), `multiview/` (VGGT, DA3, π³, the plane search `propagate`), `fusion/` (photometric selection between models and plane-sweep refinement), `consistency` and `consensus` (cross-view checks), `gaussian_refine` (the planar Gaussian fit with gated candidates), `anchor` (evidence anchor), `specular_detect` / `specular_objects` (SAM 3 outlines), `combine` |
+| `recon/surface/` | 5. Fusion and extraction: `tsdf`, `weighted_tsdf`, `object` (mask votes), `clean`, `components`, `points`, `texture`, `simplify` (light scene mesh: background trimmed, faces merged within the pixel footprint), `preview` (viewing copies of very large meshes) |
 | `recon/evaluation/` | 6. Measurement: `metrics/` (mesh, MobileBrick official, DTU, Tanks and Temples, poses, pose AUC, reprojection), `diagnostics/` (stage ranking with reference depth and poses), `benchmark/` (runner, summaries, comparison, timing, report), `baselines/` (VGGT feed-forward, 2DGS; comparisons only) |
 | `recon/apps/` | End-to-end entry points (`construct`: your own capture; `view_ply`: viewer) |
 | `recon/common/` | Shared helpers: cameras, COLMAP text models, PLY output, progress display, trajectories |
+| `experiments/` | The scripts behind every number and figure in the paper, with a map ([experiments/README.md](experiments/README.md)) |
 | `Makefile` | Supported setup, reconstruction, evaluation, and test commands |
 | `calibration/` | Personal camera calibration, separate from MobileBrick intrinsics |
+| `paper/` | ME566 paper and its supplementary material, IEEE conference format (`latexmk -pdf main.tex supplementary.tex`; figure scripts in `paper/scripts/`; IEEEtran.cls / .bst v1.8b from CTAN, LPPL, included because TeX Live's publishers package is not installed) |
 | `third_party/` | Source checkouts for academic baselines only (e.g. 2DGS); ignored by Git. The pipeline's models are pinned pip packages in `requirements.txt` |
 | `runs/` | Downloaded data, checkpoints, and generated outputs; ignored by Git |
 
@@ -279,9 +269,8 @@ Code adapted from other projects is credited where it is used and listed, with t
 - **Depth:** R. Wang et al., "MoGe: Unlocking Accurate Monocular Geometry Estimation for Open-Domain Images with Optimal Training Supervision", CVPR 2025 (MoGe-3 weights from https://github.com/microsoft/MoGe). J. Wang et al., "VGGT: Visual Geometry Grounded Transformer", CVPR 2025. Scale-and-shift alignment: R. Ranftl et al., "Towards Robust Monocular Depth Estimation: Mixing Datasets for Zero-shot Cross-dataset Transfer", TPAMI 2022.
 - **Multi-view checks:** P. Merrell et al., "Real-Time Visibility-Based Fusion of Depth Maps", ICCV 2007. R. T. Collins, "A Space-Sweep Approach to True Multi-Image Matching", CVPR 1996. D. Scharstein and R. Szeliski, "A Taxonomy and Evaluation of Dense Two-Frame Stereo Correspondence Algorithms", IJCV 2002 (cost aggregation). M. Bleyer, C. Rhemann and C. Rother, "PatchMatch Stereo - Stereo Matching with Slanted Support Windows", BMVC 2011.
 - **Fusion and meshing:** B. Curless and M. Levoy, "A Volumetric Method for Building Complex Models from Range Images", SIGGRAPH 1996. W. Dong et al., "ASH: A Modern Framework for Parallel Spatial Hashing in 3D Perception", TPAMI 2023. Q.-Y. Zhou, J. Park and V. Koltun, "Open3D: A Modern Library for 3D Data Processing", arXiv 2018. G. Taubin, "A Signal Processing Approach to Fair Surface Design", SIGGRAPH 1995. Y. Zheng, H. Fu, O. K.-C. Au and C.-L. Tai, "Bilateral Normal Filtering for Mesh Denoising", IEEE TVCG 2011. X. Sun, P. L. Rosin, R. R. Martin and F. C. Langbein, "Fast and Effective Feature-Preserving Mesh Denoising", IEEE TVCG 2007.
-- **Judge appearance features:** O. Siméoni et al., "DINOv3", 2025 (the DINOv3 License asks publications to acknowledge its use).
-- **Judge training data (rendered):** L. Downs et al., "Google Scanned Objects: A High-Quality Dataset of 3D Scanned Household Items", ICRA 2022 (CC BY 4.0, Google LLC), T. Wu et al., "OmniObject3D", CVPR 2023 (CC BY 4.0), J. Collins et al., "ABO", CVPR 2022 (CC BY 4.0, Amazon.com), staged with Poly Haven HDR environments and floor textures (CC0, https://polyhaven.com).
 - **Fused depth models:** H. Lin et al., "Depth Anything 3: Recovering the Visual Space from Any Views", 2025. A. Bochkovskii et al., "Depth Pro: Sharp Monocular Metric Depth in Less Than a Second", ICLR 2025. L. Yang et al., "Depth Anything V2", NeurIPS 2024. B. Ke et al., "Repurposing Diffusion-Based Image Generators for Monocular Depth Estimation", CVPR 2024 (Marigold). Spline depth correction: J. Kopf, X. Rong and J.-B. Huang, "Robust Consistent Video Depth Estimation", CVPR 2021.
+- **Gaussian pass options under test (2026-11-20):** Z. Yu et al., "Mip-Splatting: Alias-free 3D Gaussian Splatting", CVPR 2024 (3D filter). AmbiSuR, "Revisiting Photometric Ambiguity for Accurate Gaussian-Splatting Surface Reconstruction", arXiv 2605.12494 (ray-colour variance, 2-sigma truncation). PCAsplat, "Gaussian Splatting with Local PCA Regularization", arXiv 2610.11011. J. Lin et al., "VastGaussian: Vast 3D Gaussians for Large Scene Reconstruction", CVPR 2024 (decoupled appearance). Geometry-Grounded Gaussian Splatting, arXiv 2601.17835 (comparison and helper candidate).
 - **Segmentation:** P. Zheng et al., "Bilateral Reference for High-Resolution Dichotomous Image Segmentation", CAAI Artificial Intelligence Research 2024 (BiRefNet). L. Ke et al., "Segment Anything in High Quality", NeurIPS 2023.
 - **Alignment for scoring:** S. Umeyama, "Least-Squares Estimation of Transformation Parameters Between Two Point Patterns", TPAMI 1991. P. J. Besl and N. D. McKay, "A Method for Registration of 3-D Shapes", TPAMI 1992.
 - **Datasets and protocols:** K. Li et al., "MobileBrick: Building LEGO for 3D Reconstruction on Mobile Devices", CVPR 2023. R. Jensen et al., "Large Scale Multi-view Stereopsis Evaluation", CVPR 2014, and H. Aanæs et al., "Large-Scale Data for Multiple-View Stereopsis", IJCV 2016 (DTU). The DTU images, masks and cameras come from the NeuS release: P. Wang et al., "NeuS: Learning Neural Implicit Surfaces by Volume Rendering for Multi-view Reconstruction", NeurIPS 2021, building on L. Yariv et al., "Multiview Neural Surface Reconstruction by Disentangling Geometry and Appearance", NeurIPS 2020 (IDR).
@@ -300,59 +289,62 @@ This project's own code may be released openly. Its default pipeline also uses m
 | MoGe-3 | Background depth | MIT | — |
 | BiRefNet (code and weights) | Masks for `make construct` without supplied masks; optional mask completion | MIT | — |
 | SAM-HQ | Optional mask refinement | Apache-2.0 | — |
-| gsplat | Planar-Gaussian refinement (`make refine-gaussian`, optional second pass, own environment) | Apache-2.0 | — |
+| gsplat | Gaussian pass of the final recipe (`make recipe`, `make construct`) and `make refine-gaussian`, own environment | Apache-2.0 | — |
 | libigl | Watertight closure (`make watertight`, generalised winding number) | MPL-2.0 | — |
 | xatlas | UV unwrapping for textured meshes (`recon/surface/texture.py`) | MIT | — |
+| pyfqmr | Error-bounded quadric simplification of the light scene mesh (`recon/surface/simplify.py`) | MIT | — |
 | Open3D, PyTorch, SciPy, rich, tqdm, halo | Fusion, utilities | MIT / BSD | — |
-| DA3-Giant head trained across scenes (`recon/depth/multiview/da3_distill.py`, experimental) | Object depth, not in the default pipeline | CC BY-NC 4.0 (from DA3-Giant); trained on the MobileBrick training split, research only | DA3-Base (Apache-2.0) |
-| DINOv3 ViT-L/16 weights (through timm, Apache-2.0) | Appearance features for the learned judge (`recon/depth/judge/appearance.py`, experimental) | DINOv3 License: commercial use allowed; acknowledge in publications, redistribute under the same terms, no military or sanctioned uses | DINOv2 (Apache-2.0; gave the judge nothing in our tests) |
-| Google Scanned Objects, OmniObject3D scans and Amazon Berkeley Objects models; Poly Haven HDRIs and floor textures | Rendered training captures for the learned judge (`recon/inputs/gso/`, `recon/inputs/synthetic/`, experimental); training data only, never shipped | CC BY 4.0 (attribute Google LLC); CC0 | — |
-| Learned judge weights (`recon/depth/judge/`, experimental; the code is this project's own) | Choosing between depth candidates, not in the default pipeline | Trained on the outputs of the non-commercial depth models and on the MobileBrick training split: research only | Retrain on outputs of commercially licensed sources |
-| TRELLIS-image-large (`third_party/TRELLIS`, own environment `~/.venvs/me566-trellis`; with spconv, xformers, Kaolin and DINOv2) | Generated fill for unseen surface (`runs/real/trellis_fill/`, experiment, not in the pipeline) | MIT (code and weights); spconv, Kaolin, DINOv2 Apache-2.0; xformers BSD-3-Clause | — |
-| MASt3R, VGGT-Ω, DA3-Large/Giant, π³X, 2DGS, PGSR (`recon/evaluation/baselines`) | Comparisons only | Non-commercial (2DGS: Gaussian-Splatting License; PGSR: research and non-profit use only; π³X weights CC BY-NC 4.0, code BSD-3-Clause) | — |
+| RoSE (`third_party/RoSE`, on SV3D) | Normals as judge evidence (experiment, not in the pipeline) | no licence stated; SV3D under Stability AI Community Licence | — |
+| MASt3R, VGGT-Ω, DA3-Large/Giant, π³X, 2DGS, PGSR, Geometry-Grounded GS (`recon/evaluation/baselines`) | Comparisons only | Non-commercial (2DGS and Geometry-Grounded GS: Gaussian-Splatting License; PGSR: research and non-profit use only; π³X weights CC BY-NC 4.0, code BSD-3-Clause) | — |
+| TNTUniScanEvals (Gomez et al. 2026; `third_party/`, `runs/tnt_diag/gomez_uniform.sh`, `gomez_scan.sh`) | Comparison scoring only | No licence file; run unmodified, not redistributed | — |
+| nvdiffrast 0.4.0 (own environment `~/.venvs/me566-tntscan`) | Depth rendering inside Gomez et al.'s virtual-scanning score (`runs/tnt_diag/gomez_scan.sh`), scoring only | NVIDIA Source Code License: non-commercial | — |
+| SAM 3 (`recon/depth/specular_detect.py`, own environment `me566-sam3`) | Object outlines for the Gaussian pass in the final recipe (`make recipe`, `make construct`) | SAM License (Meta) | — |
+| DKT, LISA, SAM 3 / SAM 3.1 (`runs/tnt_diag/*_probe.py`, `dkt_depth.py`, `sam31_video.py`; probes only, own environments) | Specular candidates and depth (tested, not in the pipeline) | DKT and LISA Apache-2.0; SAM 3 / 3.1 SAM License (Meta) | — |
+| SeeGroup (`runs/tnt_diag/seegroup_depth.py`, probe, own environment `me566-seegroup`) | Multi-layer depth through glass, a judge candidate | BSD-3-Clause | — |
+| π³X depth seed for the plane search (`recon/depth/multiview/pi3.py`, its own module and stage; in the final recipe) | Research use only | Weights CC BY-NC 4.0, code BSD-3-Clause | |
 
 Code from non-commercial repositories is called as a separate dependency (a pip package, or a checkout under `third_party/` for comparisons), never copied into this project's files.
 
 ## DTU compared with published methods
 
-Mean chamfer over the standard 15 scans (mm, official protocol). Published methods are given DTU's calibrated cameras; ours estimates them unless stated.
+Mean chamfer over the standard 15 scans (mm, official protocol). Published methods are given DTU's calibrated cameras; ours estimates them unless stated. No times are listed: published times come from different GPUs and setups, so they are not a like-for-like comparison with ours (2026-11-11).
 
-| Method | Cameras | Chamfer | Time per scan |
-|---|---|---|---|
-| 3DGS | given | 1.96 | 11 min |
-| NeRF | given | 1.49 | >12 h |
-| SuGaR | given | 1.33 | ~1 h |
-| VolSDF | given | 0.86 | >12 h |
-| NeuS | given | 0.84 | >12 h |
-| 2DGS | given | 0.80 | 19 min |
-| GOF | given | 0.74 | 1–2 h |
-| QGS | given | 0.73 | 50 min |
-| Neuralangelo | given | 0.61 | >128 h |
-| PGSR | given | 0.53 | 1 h |
-| DiGS | given | 0.46 | 1.2 h |
-| Voxurf | COLMAP poses, true intrinsics | 3.48 | — |
-| Voxurf + PoRF pose refinement | COLMAP poses refined, true intrinsics | 0.85 | +2.5 h refinement |
-| **Ours** | estimated (intrinsics and poses) | **0.886** | ~2–2.5 min |
-| **Ours** | true intrinsics, our poses (orientation alignment) | **0.594** | ~2–2.5 min |
-| **Ours** | given | **0.556** | ~2–2.5 min |
+| Method | Cameras | Chamfer |
+|---|---|---|
+| 3DGS | given | 1.96 |
+| NeRF | given | 1.49 |
+| SuGaR | given | 1.33 |
+| VolSDF | given | 0.86 |
+| NeuS | given | 0.84 |
+| 2DGS | given | 0.80 |
+| GOF | given | 0.74 |
+| QGS | given | 0.73 |
+| Neuralangelo | given | 0.61 |
+| PGSR | given | 0.53 |
+| DiGS | given | 0.46 |
+| Voxurf | COLMAP poses, true intrinsics | 3.48 |
+| Voxurf + PoRF pose refinement | COLMAP poses refined, true intrinsics | 0.85 |
+| **Ours** | estimated (intrinsics and poses) | **0.886** |
+| **Ours** | true intrinsics, our poses (orientation alignment) | **0.594** |
+| **Ours** | given | **0.556** |
 
 Our surface error after scaled ICP is about 0.51 mm in all three settings: the differences are camera placement. DTU's camera has its principal point about 30 px off centre, which self-calibration from a narrow lens can't recover; with its intrinsics known, our own poses come within 0.04 mm of the calibrated ones. Sources: 2DGS (Huang et al., SIGGRAPH 2024), QGS (Zhang et al., 2024), DiGS (2025), PoRF (Bian et al., ICLR 2024), PGSR (Chen et al., TVCG 2024).
 
-**On the 12 scans never used for tuning** (24, 37 and 63 were; 2026-10-31, `runs/real/dtu_judge/peers.py`). Published methods are averaged over the same 12 scans from their papers' per-scan tables (2DGS Table 1, PGSR Table II); every one of them is given DTU's calibrated cameras. Ours is run both ways: given the same cameras (`runs/real/dtu_given/run.sh`: our camera solve with DTU's intrinsics, then its reference poses substituted), the like-for-like comparison, and estimating intrinsics and poses from the photos alone, which no published row does. Our time is reconstruction only (no evaluation), on one RTX 4090; with given cameras it still includes our camera solve, which is then replaced.
+**On the 12 scans never used for tuning** (24, 37 and 63 were; 2026-10-31, `runs/real/dtu_judge/peers.py`). Published methods are averaged over the same 12 scans from their papers' per-scan tables (2DGS Table 1, PGSR Table II); every one of them is given DTU's calibrated cameras. Ours is run both ways: given the same cameras (`runs/real/dtu_given/run.sh`: our camera solve with DTU's intrinsics, then its reference poses substituted), the like-for-like comparison, and estimating intrinsics and poses from the photos alone, which no published row does.
 
-| Method | Cameras | Chamfer, 12 scans | Time per scan |
-|---|---|---|---|
-| 3DGS | given | 1.86 | 11 min |
-| NeRF | given | 1.38 | >12 h |
-| SuGaR | given | 1.23 | ~1 h |
-| 2DGS | given | 0.80 | 11 min |
-| VolSDF | given | 0.77 | >12 h |
-| NeuS | given | 0.76 | >12 h |
-| GOF | given | 0.72 | 2 h |
-| Neuralangelo | given | 0.59 | >128 h |
-| PGSR | given | 0.51 | 30 min |
-| **Ours + Gaussian pass** | **given** | **0.558** | **3.6 min** |
-| **Ours + Gaussian pass** | **estimated** (photos only) | **0.854** | **3.5 min** |
-| Ours + judge-started refit (not adopted) | estimated | 0.859 | 5.1 min |
+| Method | Cameras | Chamfer, 12 scans |
+|---|---|---|
+| 3DGS | given | 1.86 |
+| NeRF | given | 1.38 |
+| SuGaR | given | 1.23 |
+| 2DGS | given | 0.80 |
+| VolSDF | given | 0.77 |
+| NeuS | given | 0.76 |
+| GOF | given | 0.72 |
+| Neuralangelo | given | 0.59 |
+| PGSR | given | 0.51 |
+| **Ours + Gaussian pass** | **given** | **0.558** |
+| **Ours + Gaussian pass** | **estimated** (photos only) | **0.854** |
+| Ours + judge-started refit (not adopted) | estimated | 0.859 |
 
-With the same cameras, ours beats 2DGS and GOF on 10 of the 12 scans, NeuS on all 12 and Neuralangelo on 6, and trails only PGSR (0.05 mm on the mean; ahead on 2 scans), in about an eighth of PGSR's time and a third of 2DGS's. Estimating the cameras from the photos costs 0.30 mm, nearly all of it placement: the shape chamfer after a scaled alignment is 0.498 mm given and 0.499 mm estimated. One scan dominates the estimated mean: scan83 at 2.18 mm (1.10 given), where the estimated size is 1.9% off; the other 11 average 0.73. As in the 15-scan table, most of the gap to the methods given calibrated cameras is camera placement.
+With the same cameras, ours beats 2DGS and GOF on 10 of the 12 scans, NeuS on all 12 and Neuralangelo on 6, and trails only PGSR (0.05 mm on the mean; ahead on 2 scans). These are the 2026-10-31 pipeline's results. Estimating the cameras from the photos costs 0.30 mm, nearly all of it placement: the shape chamfer after a scaled alignment is 0.498 mm given and 0.499 mm estimated. One scan dominates the estimated mean: scan83 at 2.18 mm (1.10 given), where the estimated size is 1.9% off; the other 11 average 0.73. As in the 15-scan table, most of the gap to the methods given calibrated cameras is camera placement.

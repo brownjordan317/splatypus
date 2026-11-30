@@ -35,3 +35,26 @@ def test_pose_similarity_recovers_rotation_from_orientations(tmp_path):
     assert np.allclose(rotation.T, true_rotation, atol=1e-9)
     assert abs(fitted_scale - scale) < 1e-9
     assert errors.max() < 1e-9
+
+
+def test_dtu_grid_sampling_matches_dtueval_python_per_triangle_grid():
+    """sample_grid reproduces DTUeval-python's sample_single_tri (vertices + grid points with a + b < 1 per triangle)."""
+    import numpy as np
+    import open3d as o3d
+    from recon.evaluation.metrics.dtu import sample_grid
+    mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(np.array([[0., 0, 0], [1, 0, 0], [0, 1, 0], [5, 5, 5], [7, 5, 5], [5, 5.5, 5]])),
+                                     o3d.utility.Vector3iVector(np.array([[0, 1, 2], [3, 4, 5]])))
+    points = sample_grid(mesh, .2)
+    expected = [np.asarray(mesh.vertices)]
+    for tri in np.asarray(mesh.vertices)[np.asarray(mesh.triangles)]:      # the reference loop, one triangle at a time
+        v1, v2 = tri[1] - tri[0], tri[2] - tri[0]
+        l1, l2, a2 = np.linalg.norm(v1), np.linalg.norm(v2), np.linalg.norm(np.cross(v1, v2))
+        thr = .2 * np.sqrt(l1 * l2 / a2); n1, n2 = np.floor(l1 / thr), np.floor(l2 / thr)
+        c = np.mgrid[:int(n1) + 1, :int(n2) + 1].astype(float) + .5
+        c[0] /= max(n1, 1e-7); c[1] /= max(n2, 1e-7)
+        k = np.transpose(c, (1, 2, 0)); k = k[k.sum(-1) < 1]
+        expected.append(v1 * k[:, :1] + v2 * k[:, 1:] + tri[0])
+    expected = np.concatenate(expected)
+    assert len(points) == len(expected)
+    key = lambda x: x[np.lexsort(x.T[::-1])]
+    np.testing.assert_allclose(key(points), key(expected), atol=1e-12)

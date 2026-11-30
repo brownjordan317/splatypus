@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import time
@@ -109,7 +110,8 @@ def main(argv: list[str] | None = None, model=None):
         paths = [files[number] for number, *_ in frames]
     else:
         paths = [a.sequence / 'frames' / f'{number:08d}.png' for number, *_ in frames]
-    images = [cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB) for path in paths]
+    with ThreadPoolExecutor(8) as reader:                 # decoded on threads: the same images, read in parallel
+        images = list(reader.map(lambda path: cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB), paths))
     scale = images[0].shape[1] / width                     # input pixels per working pixel
     extrinsics = np.tile(np.eye(4, dtype=np.float32), (len(frames), 1, 1))   # world-to-camera, 4x4
     for i, (_, rotation, translation, _) in enumerate(frames):

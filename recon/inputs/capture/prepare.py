@@ -41,21 +41,30 @@ def video_step(video: Path, sample_fps: float) -> int:
     return max(1, round(fps / sample_fps)) if fps > 0 else 1
 
 
-def video_frames(video: Path, step: int):
-    """Yield the sharpest frame of each run of step frames to avoid motion blur."""
+def video_frames(video: Path, step: int, start: float | None = None, end: float | None = None):
+    """Yield the sharpest frame of each run of step frames to avoid motion blur.
+
+    start / end (seconds) keep only that part of the video, e.g. to drop a walk-away at the end of a capture."""
     capture = cv2.VideoCapture(str(video))
     if not capture.isOpened():
         raise ValueError(f'Cannot open video: {video}')
+    fps = capture.get(cv2.CAP_PROP_FPS) or 30.
+    first = round(start * fps) if start else 0
+    last = round(end * fps) if end else None
     best = None
     number = 0
+    index = -1
     while True:
         ok, frame = capture.read()
-        if not ok:
+        index += 1
+        if not ok or (last is not None and index >= last):
             break
+        if index < first:
+            continue
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         sharpness = cv2.Laplacian(gray, cv2.CV_64F).var()
         if best is None or sharpness > best[0]:
-            best = (sharpness, number, frame)
+            best = (sharpness, index, frame)
         number += 1
         if number % step == 0:
             yield f'{video.name}@{best[1]}', best[2]
@@ -88,7 +97,7 @@ def write_frame(source, path: Path, max_edge: int, full_path: Path | None = None
 
 
 def prepare(source: Path, output: Path, max_edge: int = 1200,
-            sample_fps: float = 6., keep_full: bool = True) -> dict:
+            sample_fps: float = 6., keep_full: bool = True, start: float | None = None, end: float | None = None) -> dict:
     """Resize an image folder, or frames sampled from a video, into a sequence.
 
     With keep_full, unresized copies go to full/ for feature matching, photometric
@@ -102,7 +111,9 @@ def prepare(source: Path, output: Path, max_edge: int = 1200,
         if sample_fps <= 0:
             raise ValueError('sample_fps must be positive')
         step = video_step(source, sample_fps)
-        frames = video_frames(source, step)
+        if start is not None and end is not None and end <= start:
+            raise ValueError('end must come after start')
+        frames = video_frames(source, step, start, end)
     else:
         images = sorted((path for path in source.iterdir()
                          if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES),
@@ -148,6 +159,7 @@ def prepare(source: Path, output: Path, max_edge: int = 1200,
         mapping.append({'frame': index, 'source': label})
     report = {'source': str(source.resolve()), 'frames': len(mapping),
               'size': list(size), 'max_edge': max_edge, 'video_step': step,
+              'video_window_s': [start, end] if step is not None else None,
               'calibration': 'estimated by COLMAP',
               'masks': 'all-white compatibility masks for full-scene depth',
               'mapping': mapping}

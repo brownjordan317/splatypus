@@ -1,0 +1,8 @@
+# Code style (2026-11-30): ruff format, the project's 120-character lines, quotes as written.
+# Check: ~/.venvs/me566-tools/bin/ruff format --check recon tests experiments paper/scripts
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.format]
+quote-style = "preserve"

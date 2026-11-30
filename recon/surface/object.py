@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Extract an object from a full-scene mesh by depth-visible 2D mask votes."""
+
 from __future__ import annotations
 
 import argparse
@@ -27,10 +28,18 @@ def mask_edge_band(mask: np.ndarray, band: float) -> np.ndarray:
     return ((np.where(inside, to_outside, to_inside) <= band) * 255).astype(np.uint8)
 
 
-def frame_votes(points: np.ndarray, mask: np.ndarray, depth: np.ndarray,
-                rotation: np.ndarray, center: np.ndarray, K: np.ndarray,
-                relative_tolerance: float, absolute_tolerance: float,
-                chunk_size: int, edge_band: float = 0.) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def frame_votes(
+    points: np.ndarray,
+    mask: np.ndarray,
+    depth: np.ndarray,
+    rotation: np.ndarray,
+    center: np.ndarray,
+    K: np.ndarray,
+    relative_tolerance: float,
+    absolute_tolerance: float,
+    chunk_size: int,
+    edge_band: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return per-point visibility, object-mask hits, and whether the point lands clear of the mask's edge
     (more than `edge_band` pixels from it; always, when the band is 0) for one frame."""
     height, width = depth.shape
@@ -44,21 +53,25 @@ def frame_votes(points: np.ndarray, mask: np.ndarray, depth: np.ndarray,
         z = camera[:, 2]
         u = (K[0, 0] * camera[:, 0] / np.maximum(z, 1e-6) + K[0, 2]).astype('float32')
         v = (K[1, 1] * camera[:, 1] / np.maximum(z, 1e-6) + K[1, 2]).astype('float32')
-        inside = ((z > .1) & (u >= 1) & (u < width - 2)
-                  & (v >= 1) & (v < height - 2))
-        sampled_depth = cv2.remap(depth, u.reshape(-1, 1), v.reshape(-1, 1),
-                                  cv2.INTER_LINEAR,
-                                  borderMode=cv2.BORDER_CONSTANT).ravel()
-        sampled_mask = cv2.remap(mask, u.reshape(-1, 1), v.reshape(-1, 1),
-                                 cv2.INTER_NEAREST,
-                                 borderMode=cv2.BORDER_CONSTANT).ravel() > 127
+        inside = (z > 0.1) & (u >= 1) & (u < width - 2) & (v >= 1) & (v < height - 2)
+        sampled_depth = cv2.remap(
+            depth, u.reshape(-1, 1), v.reshape(-1, 1), cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT
+        ).ravel()
+        sampled_mask = (
+            cv2.remap(
+                mask, u.reshape(-1, 1), v.reshape(-1, 1), cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT
+            ).ravel()
+            > 127
+        )
         tolerance = np.maximum(absolute_tolerance, relative_tolerance * z)
-        visible = (inside & np.isfinite(sampled_depth)
-                   & (sampled_depth > .1)
-                   & (np.abs(sampled_depth - z) < tolerance))
+        visible = inside & np.isfinite(sampled_depth) & (sampled_depth > 0.1) & (np.abs(sampled_depth - z) < tolerance)
         if band is not None:
-            clear_all[start:end] = cv2.remap(band, u.reshape(-1, 1), v.reshape(-1, 1), cv2.INTER_NEAREST,
-                                             borderMode=cv2.BORDER_CONSTANT).ravel() == 0
+            clear_all[start:end] = (
+                cv2.remap(
+                    band, u.reshape(-1, 1), v.reshape(-1, 1), cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT
+                ).ravel()
+                == 0
+            )
         visible_all[start:end] = visible
         positive_all[start:end] = visible & sampled_mask
     return visible_all, positive_all, clear_all
@@ -93,11 +106,12 @@ def _lerp_kernel():
             if n:
                 lerp[(triton.cdiv(n, 1024),)](p00, p01, p10, p11, a, b, out, n, BLOCK=1024)
             return out
+
         _LERP = run
     return _LERP
 
 
-def frame_votes_gpu(points, mask, depth, rotation, center, K, relative_tolerance, absolute_tolerance, edge_band=0.):
+def frame_votes_gpu(points, mask, depth, rotation, center, K, relative_tolerance, absolute_tolerance, edge_band=0.0):
     """frame_votes on the GPU for a CUDA float64 (n, 3) tensor of points, bit for bit: the projection is the same
     matmul (cuBLAS and NumPy agree to the bit), cv2.remap's bilinear depth sampling by `_lerp_kernel` and its nearest
     (mask, band) by rounding half to even. Only points strictly inside the image are
@@ -113,15 +127,15 @@ def frame_votes_gpu(points, mask, depth, rotation, center, K, relative_tolerance
     u = (K[0, 0] * camera[:, 0] / zc + K[0, 2]).to(torch.float32)
     v = (K[1, 1] * camera[:, 1] / zc + K[1, 2]).to(torch.float32)
     del camera
-    inside = (z > .1) & (u >= 1) & (u < width - 2) & (v >= 1) & (v < height - 2)
+    inside = (z > 0.1) & (u >= 1) & (u < width - 2) & (v >= 1) & (v < height - 2)
     u, v, z = u[inside], v[inside], z[inside]
     x, y = torch.floor(u), torch.floor(v)
-    fa, fb = u - x, v - y                                                          # exact in float32
+    fa, fb = u - x, v - y  # exact in float32
     x, y = x.to(torch.int64), y.to(torch.int64)
     d = torch.as_tensor(depth, device=device)
     sampled = _lerp_kernel()(d[y, x], d[y, x + 1], d[y + 1, x], d[y + 1, x + 1], fa, fb)
     tolerance = torch.clamp(relative_tolerance * z, min=absolute_tolerance)
-    seen = torch.isfinite(sampled) & (sampled > .1) & ((sampled.double() - z).abs() < tolerance)
+    seen = torch.isfinite(sampled) & (sampled > 0.1) & ((sampled.double() - z).abs() < tolerance)
     nearest_x, nearest_y = torch.round(u).to(torch.int64), torch.round(v).to(torch.int64)
     hit = torch.as_tensor(mask, device=device)[nearest_y, nearest_x] > 127
     visible = torch.zeros(len(points), dtype=torch.bool, device=device)
@@ -134,12 +148,19 @@ def frame_votes_gpu(points, mask, depth, rotation, center, K, relative_tolerance
     return visible, positive, clear
 
 
-def visible_mask_votes(points: np.ndarray, masks_dir: Path, depth_dir: Path,
-                       poses: dict, intrinsics: dict,
-                       relative_tolerance: float, absolute_tolerance: float,
-                       chunk_size: int = 20000, edge_band: float = 0., clear_share: float = 0.,
-                       clear_min: int = 3
-                       ) -> tuple[np.ndarray, np.ndarray]:
+def visible_mask_votes(
+    points: np.ndarray,
+    masks_dir: Path,
+    depth_dir: Path,
+    poses: dict,
+    intrinsics: dict,
+    relative_tolerance: float,
+    absolute_tolerance: float,
+    chunk_size: int = 20000,
+    edge_band: float = 0.0,
+    clear_share: float = 0.0,
+    clear_min: int = 3,
+) -> tuple[np.ndarray, np.ndarray]:
     """Count object and visible observations for world-space surface points.
 
     With `edge_band`, views where a point lands within that many pixels of the mask's edge abstain: a surface
@@ -149,6 +170,7 @@ def visible_mask_votes(points: np.ndarray, masks_dir: Path, depth_dir: Path,
     `clear_share` of its visible views); otherwise every view votes, so a point near the edge almost
     everywhere - the floor along the object's base - is not decided by one or two clear views. Without that
     guard, wider bands broke jeep (official F1 93.0 -> 78.4 at 16 px); with 3 it holds at 93.2."""
+
     def votes(frame_id):
         mask_path = masks_dir / f'{frame_id:08d}.png'
         depth_path = depth_dir / f'{frame_id:08d}_grounded.npy'
@@ -159,20 +181,39 @@ def visible_mask_votes(points: np.ndarray, masks_dir: Path, depth_dir: Path,
         if mask is None or mask.shape != depth.shape:
             raise ValueError(f'Mask/depth mismatch: {frame_id}')
         rotation, center = poses[frame_id]
-        return frame_votes(points, mask, depth, rotation, center, intrinsics[frame_id],
-                           relative_tolerance, absolute_tolerance, chunk_size, edge_band)
+        return frame_votes(
+            points,
+            mask,
+            depth,
+            rotation,
+            center,
+            intrinsics[frame_id],
+            relative_tolerance,
+            absolute_tolerance,
+            chunk_size,
+            edge_band,
+        )
 
     if _gpu_votes():
-        return _visible_mask_votes_gpu(points, masks_dir, depth_dir, poses, intrinsics, relative_tolerance,
-                                       absolute_tolerance, edge_band, clear_share, clear_min)
+        return _visible_mask_votes_gpu(
+            points,
+            masks_dir,
+            depth_dir,
+            poses,
+            intrinsics,
+            relative_tolerance,
+            absolute_tolerance,
+            edge_band,
+            clear_share,
+            clear_min,
+        )
     positives = np.zeros(len(points), dtype=np.uint16)
     visible_count = np.zeros(len(points), dtype=np.uint16)
     clear_positives = np.zeros(len(points), dtype=np.uint16)
     clear_visible = np.zeros(len(points), dtype=np.uint16)
     # Frames are independent and votes are integer counts, so order does not matter.
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
-        for result in bar(pool.map(votes, sorted(poses)), total=len(poses),
-                          desc='Mask votes', unit='frame'):
+        for result in bar(pool.map(votes, sorted(poses)), total=len(poses), desc='Mask votes', unit='frame'):
             if result is None:
                 continue
             visible, positive, clear = result
@@ -196,10 +237,21 @@ def _gpu_votes() -> bool:
     return True
 
 
-def _visible_mask_votes_gpu(points, masks_dir, depth_dir, poses, intrinsics, relative_tolerance, absolute_tolerance,
-                            edge_band, clear_share, clear_min):
+def _visible_mask_votes_gpu(
+    points,
+    masks_dir,
+    depth_dir,
+    poses,
+    intrinsics,
+    relative_tolerance,
+    absolute_tolerance,
+    edge_band,
+    clear_share,
+    clear_min,
+):
     """visible_mask_votes with frame_votes_gpu: the same counts, bit for bit (frames read ahead on threads; points in
     chunks that leave room on the card)."""
+
     def load(frame_id):
         mask_path = masks_dir / f'{frame_id:08d}.png'
         depth_path = depth_dir / f'{frame_id:08d}_grounded.npy'
@@ -213,7 +265,7 @@ def _visible_mask_votes_gpu(points, masks_dir, depth_dir, poses, intrinsics, rel
 
     count = len(points)
     # Per point: the float64 copy (24 bytes), four int32 counters (16) and about 120 bytes of work per chunked point.
-    free = torch.cuda.mem_get_info()[0] * .8 - count * 40
+    free = torch.cuda.mem_get_info()[0] * 0.8 - count * 40
     chunk = int(min(count, max(1 << 20, free / 120))) if count else 1
     device = 'cuda'
     tensor = torch.from_numpy(np.ascontiguousarray(points, dtype=np.float64)).to(device)
@@ -230,9 +282,17 @@ def _visible_mask_votes_gpu(points, masks_dir, depth_dir, poses, intrinsics, rel
             rotation, center = poses[frame_id]
             for start in range(0, count, chunk):
                 part = slice(start, min(start + chunk, count))
-                visible, positive, clear = frame_votes_gpu(tensor[part], mask, depth, rotation, center,
-                                                           intrinsics[frame_id], relative_tolerance,
-                                                           absolute_tolerance, edge_band)
+                visible, positive, clear = frame_votes_gpu(
+                    tensor[part],
+                    mask,
+                    depth,
+                    rotation,
+                    center,
+                    intrinsics[frame_id],
+                    relative_tolerance,
+                    absolute_tolerance,
+                    edge_band,
+                )
                 visible_count[part] += visible
                 positives[part] += positive
                 if edge_band > 0:
@@ -243,15 +303,16 @@ def _visible_mask_votes_gpu(points, masks_dir, depth_dir, poses, intrinsics, rel
     if edge_band > 0:
         clear_positives, clear_visible = host(clear_positives), host(clear_visible)
     del tensor
-    torch.cuda.empty_cache()                                     # leave the card to the steps after the vote
+    torch.cuda.empty_cache()  # leave the card to the steps after the vote
     if edge_band <= 0:
         return positives, visible_count
     use_clear = (clear_visible >= clear_share * visible_count) & (clear_visible >= clear_min)
     return np.where(use_clear, clear_positives, positives), np.where(use_clear, clear_visible, visible_count)
 
 
-def weakly_supported(component_ids: np.ndarray, sizes: np.ndarray, positives: np.ndarray,
-                     min_support: float, report: dict) -> np.ndarray:
+def weakly_supported(
+    component_ids: np.ndarray, sizes: np.ndarray, positives: np.ndarray, min_support: float, report: dict
+) -> np.ndarray:
     """Faces of pieces masked in far fewer views than the largest piece.
 
     A mask that briefly covers something else (a chair the segmenter took for the
@@ -262,11 +323,14 @@ def weakly_supported(component_ids: np.ndarray, sizes: np.ndarray, positives: np
     """
     order = np.argsort(component_ids, kind='stable')
     groups = np.split(positives[order], np.cumsum(np.bincount(component_ids, minlength=len(sizes)))[:-1])
-    medians = np.array([np.median(group) if len(group) else 0. for group in groups])
+    medians = np.array([np.median(group) if len(group) else 0.0 for group in groups])
     weak = medians < min_support * medians[np.argmax(sizes)]
     for component in np.flatnonzero(sizes >= 1000):
-        report[int(component)] = {'faces': int(sizes[component]), 'median_mask_views': float(medians[component]),
-                                  'dropped': bool(weak[component])}
+        report[int(component)] = {
+            'faces': int(sizes[component]),
+            'median_mask_views': float(medians[component]),
+            'dropped': bool(weak[component]),
+        }
     return weak[component_ids]
 
 
@@ -275,33 +339,54 @@ def object_bounds(cloud_path: Path, margin: float) -> o3d.geometry.AxisAlignedBo
     points = np.asarray(cloud.points)
     if len(points) < 100:
         raise ValueError(f'Need object cloud for broad extraction bounds: {cloud_path}')
-    lower = np.quantile(points, .001, axis=0) - margin
-    upper = np.quantile(points, .999, axis=0) + margin
+    lower = np.quantile(points, 0.001, axis=0) - margin
+    upper = np.quantile(points, 0.999, axis=0) + margin
     return o3d.geometry.AxisAlignedBoundingBox(lower, upper)
 
 
-def extract(scene_path: Path, bounds_cloud: Path, masks_dir: Path,
-            depth_dir: Path, trajectory: Path, model: Path, output: Path,
-            min_views: int, min_ratio: float, relative_tolerance: float,
-            absolute_tolerance: float, bounds_margin: float,
-            min_component_faces: int, min_component_support: float = 0., edge_band: float = 0.,
-            clear_share: float = 0., clear_min: int = 3) -> dict:
+def extract(
+    scene_path: Path,
+    bounds_cloud: Path,
+    masks_dir: Path,
+    depth_dir: Path,
+    trajectory: Path,
+    model: Path,
+    output: Path,
+    min_views: int,
+    min_ratio: float,
+    relative_tolerance: float,
+    absolute_tolerance: float,
+    bounds_margin: float,
+    min_component_faces: int,
+    min_component_support: float = 0.0,
+    edge_band: float = 0.0,
+    clear_share: float = 0.0,
+    clear_min: int = 3,
+) -> dict:
     mesh = o3d.io.read_triangle_mesh(str(scene_path))
     if not len(mesh.triangles):
         raise ValueError(f'Empty scene mesh: {scene_path}')
     total_faces = len(mesh.triangles)
-    mesh = crop_mesh(mesh, object_bounds(bounds_cloud, bounds_margin))       # = mesh.crop, 3x faster
+    mesh = crop_mesh(mesh, object_bounds(bounds_cloud, bounds_margin))  # = mesh.crop, 3x faster
     if not len(mesh.triangles):
         raise ValueError('Object bounds contain no scene triangles')
     vertices = np.asarray(mesh.vertices)
     faces = np.asarray(mesh.triangles)
     centers = vertices[faces].mean(axis=1)
     positives, visible = visible_mask_votes(
-        centers, masks_dir, depth_dir, load_poses(trajectory),
-        frame_intrinsics(model), relative_tolerance, absolute_tolerance, edge_band=edge_band, clear_share=clear_share, clear_min=clear_min)
+        centers,
+        masks_dir,
+        depth_dir,
+        load_poses(trajectory),
+        frame_intrinsics(model),
+        relative_tolerance,
+        absolute_tolerance,
+        edge_band=edge_band,
+        clear_share=clear_share,
+        clear_min=clear_min,
+    )
     ratio = positives / np.maximum(visible, 1)
-    selected = ((visible >= min_views) & (positives >= min_views)
-                & (ratio >= min_ratio))
+    selected = (visible >= min_views) & (positives >= min_views) & (ratio >= min_ratio)
     if not selected.any():
         raise ValueError('No scene triangles received enough object-mask votes')
     mesh.remove_triangles_by_mask(~selected)
@@ -321,20 +406,27 @@ def extract(scene_path: Path, bounds_cloud: Path, masks_dir: Path,
     output.parent.mkdir(parents=True, exist_ok=True)
     if not o3d.io.write_triangle_mesh(str(output), mesh):
         raise OSError(output)
-    report = {'method': 'full-scene mesh + visible mask-vote extraction',
-              'scene_faces': total_faces, 'cropped_faces': len(faces),
-              'mask_selected_faces': int(selected.sum()),
-              'object_faces': len(mesh.triangles),
-              'object_vertices': len(mesh.vertices),
-              'min_views': min_views, 'min_ratio': min_ratio,
-              'relative_visibility_tolerance': relative_tolerance,
-              'absolute_visibility_tolerance_map_units': absolute_tolerance,
-              'bounds_margin_map_units': bounds_margin,
-              'min_component_faces': min_component_faces,
-              'min_component_support': min_component_support, 'edge_band_px': edge_band, 'clear_share': clear_share, 'clear_min': clear_min,
-              'components': support,
-              'median_visible_views_selected': float(np.median(visible[selected])),
-              'median_object_vote_ratio_selected': float(np.median(ratio[selected]))}
+    report = {
+        'method': 'full-scene mesh + visible mask-vote extraction',
+        'scene_faces': total_faces,
+        'cropped_faces': len(faces),
+        'mask_selected_faces': int(selected.sum()),
+        'object_faces': len(mesh.triangles),
+        'object_vertices': len(mesh.vertices),
+        'min_views': min_views,
+        'min_ratio': min_ratio,
+        'relative_visibility_tolerance': relative_tolerance,
+        'absolute_visibility_tolerance_map_units': absolute_tolerance,
+        'bounds_margin_map_units': bounds_margin,
+        'min_component_faces': min_component_faces,
+        'min_component_support': min_component_support,
+        'edge_band_px': edge_band,
+        'clear_share': clear_share,
+        'clear_min': clear_min,
+        'components': support,
+        'median_visible_views_selected': float(np.median(visible[selected])),
+        'median_object_vote_ratio_selected': float(np.median(ratio[selected])),
+    }
     output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
     return report
 
@@ -349,30 +441,66 @@ def main() -> None:
     p.add_argument('--model', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--min-views', type=int, default=2)
-    p.add_argument('--min-ratio', type=float, default=.6)
-    p.add_argument('--relative-tolerance', type=float, default=.06)
-    p.add_argument('--absolute-tolerance', type=float, default=.12)
-    p.add_argument('--bounds-margin', type=float, default=.4)
+    p.add_argument('--min-ratio', type=float, default=0.6)
+    p.add_argument('--relative-tolerance', type=float, default=0.06)
+    p.add_argument('--absolute-tolerance', type=float, default=0.12)
+    p.add_argument('--bounds-margin', type=float, default=0.4)
     p.add_argument('--min-component-faces', type=int, default=300)
-    p.add_argument('--min-component-support', type=float, default=.25,
-                   help='Drop pieces masked in fewer views than this fraction of the largest piece (0: off)')
-    p.add_argument('--edge-band', type=float, default=0.,
-                   help='Pixels either side of the mask edge where a face abstains from the vote (0: off)')
-    p.add_argument('--clear-share', type=float, default=0.,
-                   help='With --edge-band: a face counts only its clear views if they are at least this share of its visible views')
-    p.add_argument('--clear-min', type=int, default=3,
-                   help='With --edge-band: and at least this many clear views; otherwise every view votes')
+    p.add_argument(
+        '--min-component-support',
+        type=float,
+        default=0.25,
+        help='Drop pieces masked in fewer views than this fraction of the largest piece (0: off)',
+    )
+    p.add_argument(
+        '--edge-band',
+        type=float,
+        default=0.0,
+        help='Pixels either side of the mask edge where a face abstains from the vote (0: off)',
+    )
+    p.add_argument(
+        '--clear-share',
+        type=float,
+        default=0.0,
+        help='With --edge-band: a face counts only its clear views if they are at least this share of its visible views',
+    )
+    p.add_argument(
+        '--clear-min',
+        type=int,
+        default=3,
+        help='With --edge-band: and at least this many clear views; otherwise every view votes',
+    )
     a = p.parse_args()
-    if (a.edge_band < 0 or a.min_views < 1 or not 0 < a.min_ratio <= 1
-            or a.relative_tolerance <= 0 or a.absolute_tolerance <= 0
-            or a.bounds_margin < 0 or a.min_component_faces < 0
-            or not 0 <= a.min_component_support <= 1):
+    if (
+        a.edge_band < 0
+        or a.min_views < 1
+        or not 0 < a.min_ratio <= 1
+        or a.relative_tolerance <= 0
+        or a.absolute_tolerance <= 0
+        or a.bounds_margin < 0
+        or a.min_component_faces < 0
+        or not 0 <= a.min_component_support <= 1
+    ):
         p.error('Invalid vote, visibility, or bounds settings')
-    report = extract(a.scene_mesh, a.bounds_cloud, a.masks_dir,
-                             a.depth_dir, a.trajectory, a.model, a.output,
-                             a.min_views, a.min_ratio, a.relative_tolerance,
-                             a.absolute_tolerance, a.bounds_margin,
-                             a.min_component_faces, a.min_component_support, a.edge_band, a.clear_share, a.clear_min)
+    report = extract(
+        a.scene_mesh,
+        a.bounds_cloud,
+        a.masks_dir,
+        a.depth_dir,
+        a.trajectory,
+        a.model,
+        a.output,
+        a.min_views,
+        a.min_ratio,
+        a.relative_tolerance,
+        a.absolute_tolerance,
+        a.bounds_margin,
+        a.min_component_faces,
+        a.min_component_support,
+        a.edge_band,
+        a.clear_share,
+        a.clear_min,
+    )
     done(f"Object extraction: {report['object_faces']:,} faces kept of {report['cropped_faces']:,}")
 
 

@@ -8,6 +8,7 @@ Balanced resizing preserves their aspect ratio. For longer sequences, each
 window is grounded to object anchors before overlapping predictions are
 averaged and regrounded.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -35,15 +36,23 @@ def main() -> None:
     p.add_argument('--resize-mode', choices=('balanced', 'max_size'), default='balanced')
     p.add_argument('--window', type=int, default=128)
     p.add_argument('--step', type=int, default=64)
-    p.add_argument('--grounding-regions', type=int, default=1,
-                   help='Affine-fit the depth in this many regions of position and predicted depth, blended across the image, instead of one global fit per frame (1 keeps the global fit)')
-    p.add_argument('--max-relative-error', type=float, default=.03)
-    p.add_argument('--images', type=Path,
-                   help='Full-resolution photos (numbered files) to feed the model instead of the working frames')
+    p.add_argument(
+        '--grounding-regions',
+        type=int,
+        default=1,
+        help='Affine-fit the depth in this many regions of position and predicted depth, blended across the image, instead of one global fit per frame (1 keeps the global fit)',
+    )
+    p.add_argument('--max-relative-error', type=float, default=0.03)
+    p.add_argument(
+        '--images',
+        type=Path,
+        help='Full-resolution photos (numbered files) to feed the model instead of the working frames',
+    )
     a = p.parse_args()
     from huggingface_hub import hf_hub_download
     from vggt_omega.models import VGGTOmega
     from vggt_omega.utils.load_fn import load_and_preprocess_images
+
     intrinsics, points, frames = parse_model(a.colmap_model)
     masks_dir = a.masks_dir or a.sequence / 'masks'
     points = point_table(points)
@@ -76,7 +85,9 @@ def main() -> None:
     with torch.inference_mode(), torch.autocast('cuda', dtype=torch.bfloat16):
         for window in bar(windows(len(frames), a.window, a.step), desc='VGGT-Omega depth', unit='window'):
             index = list(window)
-            images = load_and_preprocess_images([paths[i] for i in index], mode=a.resize_mode, image_resolution=a.resolution).to('cuda')
+            images = load_and_preprocess_images(
+                [paths[i] for i in index], mode=a.resize_mode, image_resolution=a.resolution
+            ).to('cuda')
             depth = model(images)['depth'].float().reshape(len(index), *images.shape[-2:]).cpu().numpy()
             for slot, i in enumerate(index):
                 if isinstance(anchors[i], ValueError):
@@ -107,8 +118,17 @@ def main() -> None:
             np.save(a.output_dir / f'{number:08d}_grounded.npy', grounded)
         reports.append({'frame': number, 'windows': int(counts[i]), 'rejected': rejected, **report})
     kept = sum(not row['rejected'] for row in reports)
-    summary = {'model': f'VGGT-Omega {a.checkpoint}', 'resolution': a.resolution, 'resize_mode': a.resize_mode, 'window': a.window,
-               'step': a.step, 'images': str(a.images) if a.images else 'working frames', 'frames': len(reports), 'kept': kept, 'per_frame': reports}
+    summary = {
+        'model': f'VGGT-Omega {a.checkpoint}',
+        'resolution': a.resolution,
+        'resize_mode': a.resize_mode,
+        'window': a.window,
+        'step': a.step,
+        'images': str(a.images) if a.images else 'working frames',
+        'frames': len(reports),
+        'kept': kept,
+        'per_frame': reports,
+    }
     (a.output_dir / 'candidate.json').write_text(json.dumps(summary, indent=2) + '\n')
     done(f'VGGT-Omega: {kept}/{len(reports)} frames grounded')
 

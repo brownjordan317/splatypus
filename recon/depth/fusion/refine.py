@@ -13,6 +13,7 @@ textureless regions keep the model depth. Neighbours are taken 10-35 degrees
 away by default: at a few degrees, as in densely sampled captures, a
 millimetre of depth moves a patch by a fraction of a pixel.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -36,21 +37,34 @@ def main() -> None:
     p.add_argument('--depth-dir', type=Path, required=True, help='Fused depth to refine')
     p.add_argument('--images', type=Path, required=True, help='Full-resolution frames (numbered files)')
     p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--range', type=float, default=.006, help='Largest relative depth change tried')
+    p.add_argument('--range', type=float, default=0.006, help='Largest relative depth change tried')
     p.add_argument('--steps', type=int, default=13, help='Depths tried across the band (odd)')
     p.add_argument('--window', type=int, default=15, help='Cost aggregation window in working pixels')
-    p.add_argument('--penalty', type=float, default=.02,
-                   help='Score cost of moving the full range away from the model depth')
-    p.add_argument('--margin', type=float, default=.01,
-                   help='Required score gain over the model depth before a pixel moves')
-    p.add_argument('--slanted', action=argparse.BooleanOptionalAction, default=True,
-                   help='Tilt patches to the surface normal of the fused depth')
-    p.add_argument('--passes', type=int, default=1,
-                   help='Sweeps per frame, each around the previous result (the band re-centres)')
+    p.add_argument(
+        '--penalty', type=float, default=0.02, help='Score cost of moving the full range away from the model depth'
+    )
+    p.add_argument(
+        '--margin', type=float, default=0.01, help='Required score gain over the model depth before a pixel moves'
+    )
+    p.add_argument(
+        '--slanted',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Tilt patches to the surface normal of the fused depth',
+    )
+    p.add_argument(
+        '--passes', type=int, default=1, help='Sweeps per frame, each around the previous result (the band re-centres)'
+    )
     p.add_argument('--neighbours', type=int, default=6)
-    p.add_argument('--angle-band', type=float, nargs=2, metavar=('LOW', 'HIGH'), default=(10., 35.),
-                   help='Prefer neighbours whose viewing direction differs by this many degrees; '
-                        'close views cannot resolve millimetre depth changes')
+    p.add_argument(
+        '--angle-band',
+        type=float,
+        nargs=2,
+        metavar=('LOW', 'HIGH'),
+        default=(10.0, 35.0),
+        help='Prefer neighbours whose viewing direction differs by this many degrees; '
+        'close views cannot resolve millimetre depth changes',
+    )
     p.add_argument('--radius', type=int, default=4)
     p.add_argument('--stride', type=int, default=2)
     p.add_argument('--device', default='cuda')
@@ -64,8 +78,9 @@ def main() -> None:
     K = {i: T(intrinsics[number]) for i, number in enumerate(numbers)}
     R = {i: T(rotation) for i, (_, rotation, _, _) in enumerate(frames)}
     t = {i: T(translation) for i, (_, _, translation, _) in enumerate(frames)}
-    near = neighbours(np.stack([f[1] for f in frames]), np.stack([f[2] for f in frames]), a.neighbours,
-                      tuple(a.angle_band))
+    near = neighbours(
+        np.stack([f[1] for f in frames]), np.stack([f[2] for f in frames]), a.neighbours, tuple(a.angle_band)
+    )
     available = [i for i, number in enumerate(numbers) if (a.depth_dir / f'{number:08d}_grounded.npy').is_file()]
     width = np.load(a.depth_dir / f'{numbers[available[0]]:08d}_grounded.npy').shape[1]
     with spinner('Loading full-resolution images'):
@@ -78,15 +93,38 @@ def main() -> None:
         """The GPU part of one sweep: NCC of the object pixels at every depth tried (None if the frame has none)."""
         mask = (cv2.imread(str(a.masks_dir / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127) & (depth > 0)
         grid = np.zeros_like(mask)
-        grid[::a.stride, ::a.stride] = True
+        grid[:: a.stride, :: a.stride] = True
         v, u = np.nonzero(mask & grid)
         if not len(u):
             return None
         base = T(depth[v, u])
         normals = T(camera_normals(depth, intrinsics[number])[v, u]) if a.slanted else None
-        shared, tu, tv = {}, T(u), T(v)                 # the reference patch, computed once for all offsets
-        return mask, grid, v, u, [ncc_scores(images, index, near[index], K, R, t, base * float(np.exp(offset)),
-                                             tu, tv, a.radius, normals=normals, cache=shared).cpu().numpy() for offset in offsets]
+        shared, tu, tv = {}, T(u), T(v)  # the reference patch, computed once for all offsets
+        return (
+            mask,
+            grid,
+            v,
+            u,
+            [
+                ncc_scores(
+                    images,
+                    index,
+                    near[index],
+                    K,
+                    R,
+                    t,
+                    base * float(np.exp(offset)),
+                    tu,
+                    tv,
+                    a.radius,
+                    normals=normals,
+                    cache=shared,
+                )
+                .cpu()
+                .numpy()
+                for offset in offsets
+            ],
+        )
 
     def sweep(depth: np.ndarray, index: int, number: int, scored=None) -> np.ndarray:
         """One plane sweep of the frame's object pixels around their current depth (`scored`: its GPU part, if done)."""
@@ -108,8 +146,8 @@ def main() -> None:
         right = np.take_along_axis(cost, (inner + 1)[None], 0)[0]
         curvature = left - 2 * middle + right
         with np.errstate(all='ignore'):
-            shift = np.where(curvature < 0, .5 * (left - right) / curvature, 0)
-        shift = np.where((best == inner) & np.isfinite(shift), np.clip(shift, -.5, .5), 0)
+            shift = np.where(curvature < 0, 0.5 * (left - right) / curvature, 0)
+        shift = np.where((best == inner) & np.isfinite(shift), np.clip(shift, -0.5, 0.5), 0)
         change = offsets[best] + shift * (offsets[1] - offsets[0])
         gain = cost.max(0) - cost[centre]
         moved = mask & np.isfinite(gain) & (gain > a.margin)
@@ -117,13 +155,20 @@ def main() -> None:
 
     a.output_dir.mkdir(parents=True, exist_ok=True)
     reports = []
+
     def finish(index, number, original, depth):
-        object_pixels = (cv2.imread(str(a.masks_dir / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127) & (original > 0)
+        object_pixels = (cv2.imread(str(a.masks_dir / f'{number:08d}.png'), cv2.IMREAD_GRAYSCALE) > 127) & (
+            original > 0
+        )
         changed = object_pixels & (depth != original)
         np.save(a.output_dir / f'{number:08d}_grounded.npy', depth)
         ratio = np.abs(np.log(np.where(changed, depth / np.where(changed, original, 1), 1)))
-        return {'frame': number, 'object_pixels': int(object_pixels.sum()), 'moved': int(changed.sum()),
-                'median_change_pct': float(np.median(ratio[changed]) * 100) if changed.any() else 0.}
+        return {
+            'frame': number,
+            'object_pixels': int(object_pixels.sum()),
+            'moved': int(changed.sum()),
+            'median_change_pct': float(np.median(ratio[changed]) * 100) if changed.any() else 0.0,
+        }
 
     with torch.inference_mode():
         if a.passes == 1:
@@ -131,13 +176,20 @@ def main() -> None:
             # while the GPU scores the next frame. The same operations in the same order per frame, so the output is
             # bit for bit what the sequential loop wrote (2026-11-12; about 30% of a frame was CPU work).
             from concurrent.futures import ThreadPoolExecutor
+
             with ThreadPoolExecutor(1) as worker:
                 pending = []
                 for index in bar(available, desc='Photometric refinement', unit='frame'):
                     number = numbers[index]
                     depth = np.load(a.depth_dir / f'{number:08d}_grounded.npy').astype(np.float32)
                     scored = scores(depth, index, number)
-                    pending.append(worker.submit(lambda i=index, n=number, d=depth, s=scored: finish(i, n, d.copy(), sweep(d, i, n, s) if s is not None else d)))
+                    pending.append(
+                        worker.submit(
+                            lambda i=index, n=number, d=depth, s=scored: finish(
+                                i, n, d.copy(), sweep(d, i, n, s) if s is not None else d
+                            )
+                        )
+                    )
                 reports = [f.result() for f in pending]
         else:
             for index in bar(available, desc='Photometric refinement', unit='frame'):
@@ -148,9 +200,18 @@ def main() -> None:
                     depth = sweep(depth, index, number)
                 reports.append(finish(index, number, original, depth))
     moved = sum(row['moved'] for row in reports) / max(sum(row['object_pixels'] for row in reports), 1)
-    summary = {'method': 'aggregated photometric plane sweep around fused depth', 'range': a.range, 'passes': a.passes,
-               'steps': a.steps, 'window': a.window, 'penalty': a.penalty, 'margin': a.margin,
-               'moved_fraction': moved, 'frames': len(reports), 'per_frame': reports}
+    summary = {
+        'method': 'aggregated photometric plane sweep around fused depth',
+        'range': a.range,
+        'passes': a.passes,
+        'steps': a.steps,
+        'window': a.window,
+        'penalty': a.penalty,
+        'margin': a.margin,
+        'moved_fraction': moved,
+        'frames': len(reports),
+        'per_frame': reports,
+    }
     (a.output_dir / 'hybrid_depth.json').write_text(json.dumps(summary, indent=2) + '\n')
     done(f'Photometric refinement: {moved:.0%} of object pixels moved')
 

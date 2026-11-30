@@ -17,16 +17,14 @@ def test_replaced_keypoints_keep_image_coordinates_and_descriptor_shape(tmp_path
         con.execute('CREATE TABLE two_view_geometries(pair_id INTEGER)')
         con.execute("INSERT INTO images VALUES (3, 'frame.png')")
     points = np.array([[10.25, 20.5], [30.75, 40.0]], dtype=np.float32)
-    replace_features(db, {'frame.png': {'keypoints': points,
-                                        'descriptors': np.full((2, 128), .25, np.float32)}})
+    replace_features(db, {'frame.png': {'keypoints': points, 'descriptors': np.full((2, 128), 0.25, np.float32)}})
     with sqlite3.connect(db) as con:
         rows, cols, data = con.execute('SELECT rows, cols, data FROM keypoints').fetchone()
         drows, dcols, desc = con.execute('SELECT rows, cols, data FROM descriptors').fetchone()
     assert (rows, cols, drows, dcols) == (2, 2, 2, 128)
     np.testing.assert_array_equal(np.frombuffer(data, dtype='<f4').reshape(2, 2), points)
     assert len(desc) == 2 * 128
-    replace_features(db, {'frame.png': {'keypoints': points,
-                                        'descriptors': np.ones((2, 256), np.float32)}})
+    replace_features(db, {'frame.png': {'keypoints': points, 'descriptors': np.ones((2, 256), np.float32)}})
     with sqlite3.connect(db) as con:
         cols, data = con.execute('SELECT cols, data FROM descriptors').fetchone()
     assert cols == 128 and set(data) == {0}
@@ -53,14 +51,15 @@ def test_loop_pairs_close_the_sequence_without_duplicates():
 
 def test_created_database_has_one_shared_estimated_camera(tmp_path: Path):
     import os
-    roots = [Path.home() / '.local/colmap-3.9.1', Path('/tmp/colmap-local')]   # as the Makefile
+
+    roots = [Path.home() / '.local/colmap-3.9.1', Path('/tmp/colmap-local')]  # as the Makefile
     root = next((root for root in roots if (root / 'usr/bin/colmap').is_file()), None)
     if root is None:
         import pytest
+
         pytest.skip('COLMAP executable is not installed here')
     colmap = root / 'usr/bin/colmap'
-    os.environ['LD_LIBRARY_PATH'] = (f'{root}/usr/lib/x86_64-linux-gnu:'
-                                     + os.environ.get('LD_LIBRARY_PATH', ''))
+    os.environ['LD_LIBRARY_PATH'] = f'{root}/usr/lib/x86_64-linux-gnu:' + os.environ.get('LD_LIBRARY_PATH', '')
     db = tmp_path / 'database.db'
     create_database(db, colmap, ['00000000.png', '00000001.png'], 960, 720)
     with sqlite3.connect(db) as con:
@@ -73,16 +72,18 @@ def test_created_database_has_one_shared_estimated_camera(tmp_path: Path):
 
 def test_verify_copies_include_writes_still_in_the_wal(tmp_path: Path, monkeypatch):
     from recon.cameras import sfm as module
+
     db = tmp_path / 'database.db'
     keep = sqlite3.connect(db)
     keep.execute('PRAGMA journal_mode=WAL')
     keep.execute('CREATE TABLE images(image_id INTEGER, name TEXT)')
     keep.execute("INSERT INTO images VALUES (1, 'a.png')")
-    keep.commit()          # committed but left open, so the row stays in the WAL
+    keep.commit()  # committed but left open, so the row stays in the WAL
     seen = []
 
     class Done:
         args = None
+
         def wait(self):
             return 0
 
@@ -94,10 +95,11 @@ def test_verify_copies_include_writes_still_in_the_wal(tmp_path: Path, monkeypat
     monkeypatch.setattr(module.subprocess, 'Popen', fake_popen)
     monkeypatch.setattr(module.sqlite3, 'connect', sqlite3.connect)
     try:
-        module.verify_matches(db, ['a.png b.png\n0 0\n\n'] * 8, tmp_path / 'chunks', 'colmap',
-                              1, {}, tmp_path / 'verify.log')
+        module.verify_matches(
+            db, ['a.png b.png\n0 0\n\n'] * 8, tmp_path / 'chunks', 'colmap', 1, {}, tmp_path / 'verify.log'
+        )
     except Exception:
-        pass               # merging from the fake importer may fail; the copy is what matters
+        pass  # merging from the fake importer may fail; the copy is what matters
     keep.close()
     assert seen == [1]
 
@@ -105,23 +107,25 @@ def test_verify_copies_include_writes_still_in_the_wal(tmp_path: Path, monkeypat
 def test_rescaled_model_halves_cameras_and_observations(tmp_path: Path):
     (tmp_path / 'cameras.txt').write_text('# header\n1 PINHOLE 1600 1200 2900 2890 823 619\n')
     (tmp_path / 'images.txt').write_text('# header\n1 1 0 0 0 0 0 0 1 a.png\n100 200 5 1600 1 -1\n')
-    rescale_text_model(tmp_path, .5)
+    rescale_text_model(tmp_path, 0.5)
     camera = (tmp_path / 'cameras.txt').read_text().splitlines()[1].split()
     assert camera[2:4] == ['800', '600']
     np.testing.assert_allclose([float(v) for v in camera[4:]], [1450, 1445, 411.5, 309.5])
     pose, observations = (tmp_path / 'images.txt').read_text().splitlines()[1:3]
     assert pose == '1 1 0 0 0 0 0 0 1 a.png'
-    np.testing.assert_allclose([float(v) for v in observations.split()], [50, 100, 5, 800, .5, -1])
+    np.testing.assert_allclose([float(v) for v in observations.split()], [50, 100, 5, 800, 0.5, -1])
 
 
 def test_split_cameras_gives_each_image_its_own_camera(tmp_path: Path):
     from recon.cameras.sfm import split_cameras
+
     (tmp_path / 'cameras.txt').write_text('# c\n1 SIMPLE_PINHOLE 800 600 740 400 300\n')
-    (tmp_path / 'images.txt').write_text('# i\n3 1 0 0 0 0 0 0 1 a.png\n10 20 -1\n'
-                                         '7 1 0 0 0 0 0 0 1 b.png\n30 40 5\n')
+    (tmp_path / 'images.txt').write_text('# i\n3 1 0 0 0 0 0 0 1 a.png\n10 20 -1\n7 1 0 0 0 0 0 0 1 b.png\n30 40 5\n')
     split_cameras(tmp_path)
     assert (tmp_path / 'cameras.txt').read_text().split('\n')[:2] == [
-        '3 SIMPLE_PINHOLE 800 600 740 400 300', '7 SIMPLE_PINHOLE 800 600 740 400 300']
+        '3 SIMPLE_PINHOLE 800 600 740 400 300',
+        '7 SIMPLE_PINHOLE 800 600 740 400 300',
+    ]
     lines = (tmp_path / 'images.txt').read_text().split('\n')
     assert lines[0].split()[8] == '3' and lines[2].split()[8] == '7'
     assert lines[1] == '10 20 -1' and lines[3] == '30 40 5'

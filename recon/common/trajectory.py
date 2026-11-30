@@ -1,4 +1,5 @@
 """Load camera-to-world poses from the project trajectory CSV."""
+
 from __future__ import annotations
 
 import csv

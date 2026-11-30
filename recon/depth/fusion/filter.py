@@ -16,6 +16,7 @@ Pixels outside the mask keep the base (hybrid) depth. Outputs:
 <frame>_grounded.npy, <frame>_confidence.npy (pooled score margin of the
 winner over the runner-up) and hybrid_depth.json.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -40,18 +41,33 @@ def main() -> None:
     p.add_argument('--masks-dir', type=Path, required=True)
     p.add_argument('--base-depth', type=Path, required=True, help='Depth kept outside the mask')
     p.add_argument('--images', type=Path, required=True, help='Full-resolution frames (numbered files)')
-    p.add_argument('--candidate', nargs=3, action='append', metavar=('NAME', 'DIR', 'PRIOR'),
-                   required=True, help='A grounded depth model and its prior (score units; 0 for the best)')
+    p.add_argument(
+        '--candidate',
+        nargs=3,
+        action='append',
+        metavar=('NAME', 'DIR', 'PRIOR'),
+        required=True,
+        help='A grounded depth model and its prior (score units; 0 for the best)',
+    )
     p.add_argument('--output-dir', type=Path, required=True)
     p.add_argument('--neighbours', type=int, default=6)
-    p.add_argument('--angle-band', type=float, nargs=2, metavar=('LOW', 'HIGH'),
-                   help='Prefer neighbours whose viewing direction differs by this many degrees')
+    p.add_argument(
+        '--angle-band',
+        type=float,
+        nargs=2,
+        metavar=('LOW', 'HIGH'),
+        help='Prefer neighbours whose viewing direction differs by this many degrees',
+    )
     p.add_argument('--radius', type=int, default=4, help='Patch radius in full-resolution pixels')
     p.add_argument('--stride', type=int, default=2, help='Score every STRIDE-th working pixel')
     p.add_argument('--window', type=int, default=17, help='Pooling window in working pixels')
-    p.add_argument('--combine', choices=('score', 'mean', 'median'), default='score',
-                   help="How to settle on a depth per pixel: the pooled patch score's winner (default), or "
-                        'the candidates averaged or their median, which need no photometric comparison')
+    p.add_argument(
+        '--combine',
+        choices=('score', 'mean', 'median'),
+        default='score',
+        help="How to settle on a depth per pixel: the pooled patch score's winner (default), or "
+        'the candidates averaged or their median, which need no photometric comparison',
+    )
     p.add_argument('--device', default='cuda')
     a = p.parse_args()
     device = a.device
@@ -63,8 +79,12 @@ def main() -> None:
     K = {i: T(intrinsics[number]) for i, number in enumerate(numbers)}
     R = {i: T(rotation) for i, (_, rotation, _, _) in enumerate(frames)}
     t = {i: T(translation) for i, (_, _, translation, _) in enumerate(frames)}
-    near = neighbours(np.stack([f[1] for f in frames]), np.stack([f[2] for f in frames]), a.neighbours,
-                      tuple(a.angle_band) if a.angle_band else None)
+    near = neighbours(
+        np.stack([f[1] for f in frames]),
+        np.stack([f[2] for f in frames]),
+        a.neighbours,
+        tuple(a.angle_band) if a.angle_band else None,
+    )
     # Every frame has a mask; not every frame has depth (a frame the grounding dropped has none).
     width = cv2.imread(str(a.masks_dir / f'{numbers[0]:08d}.png'), cv2.IMREAD_GRAYSCALE).shape[1]
     with spinner('Loading full-resolution images'):
@@ -87,15 +107,18 @@ def main() -> None:
                     stack[c] = np.load(path)
             present = stack > 0
             grid = np.zeros((height, width), bool)
-            grid[::a.stride, ::a.stride] = True
+            grid[:: a.stride, :: a.stride] = True
             pooled = np.full((len(names), height, width), np.nan, np.float32)
             for c in range(len(names)):
                 sampled = mask & grid & present[c]
                 v, u = np.nonzero(sampled)
                 if not len(u):
                     continue
-                score = ncc_scores(images, index, near[index], K, R, t, T(stack[c][v, u]), T(u), T(v),
-                                   a.radius).cpu().numpy()
+                score = (
+                    ncc_scores(images, index, near[index], K, R, t, T(stack[c][v, u]), T(u), T(v), a.radius)
+                    .cpu()
+                    .numpy()
+                )
                 values = np.zeros((height, width), np.float32)
                 values[v, u] = score
                 pooled[c] = pool(values, sampled, a.window)
@@ -112,12 +135,11 @@ def main() -> None:
                 covered = present.sum(0)
                 if a.combine == 'mean':
                     # Summed and divided explicitly: nanmean warns on every pixel no candidate covers.
-                    chosen = (np.where(present, stack, 0).sum(0)
-                              / np.maximum(covered, 1)).astype(np.float32)
+                    chosen = (np.where(present, stack, 0).sum(0) / np.maximum(covered, 1)).astype(np.float32)
                 else:
                     candidates = np.where(present, stack, np.nan)
                     with warnings.catch_warnings():
-                        warnings.simplefilter('ignore', RuntimeWarning)   # all-NaN pixels
+                        warnings.simplefilter('ignore', RuntimeWarning)  # all-NaN pixels
                         chosen = np.nanmedian(candidates, 0).astype(np.float32)
                 chosen = np.where((covered > 0) & np.isfinite(chosen), chosen, 0)
                 object_pixels = mask & (chosen > 0)
@@ -128,14 +150,27 @@ def main() -> None:
             np.save(a.output_dir / f'{number:08d}_confidence.npy', confidence)
             counts = np.bincount(choice[object_pixels], minlength=len(names))
             wins += counts
-            reports.append({'frame': number, 'object_pixels': int(object_pixels.sum()),
-                            'chosen': {name: int(count) for name, count in zip(names, counts)}})
+            reports.append(
+                {
+                    'frame': number,
+                    'object_pixels': int(object_pixels.sum()),
+                    'chosen': {name: int(count) for name, count in zip(names, counts)},
+                }
+            )
     share = wins / max(wins.sum(), 1)
-    summary = {'method': 'pooled photometric selection between depth models', 'candidates': names,
-               'priors': priors.tolist(), 'neighbours': a.neighbours, 'radius': a.radius,
-               'stride': a.stride, 'window': a.window, 'image_scale': images.scale,
-               'chosen_share': {name: float(x) for name, x in zip(names, share)},
-               'frames': len(reports), 'per_frame': reports}
+    summary = {
+        'method': 'pooled photometric selection between depth models',
+        'candidates': names,
+        'priors': priors.tolist(),
+        'neighbours': a.neighbours,
+        'radius': a.radius,
+        'stride': a.stride,
+        'window': a.window,
+        'image_scale': images.scale,
+        'chosen_share': {name: float(x) for name, x in zip(names, share)},
+        'frames': len(reports),
+        'per_frame': reports,
+    }
     (a.output_dir / 'hybrid_depth.json').write_text(json.dumps(summary, indent=2) + '\n')
     done('Photometric fusion: ' + ', '.join(f'{name} {x:.0%}' for name, x in zip(names, share)))
 

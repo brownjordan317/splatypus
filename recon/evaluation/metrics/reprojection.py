@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Audit COLMAP world-to-image projection against its measured image points."""
+
 from __future__ import annotations
 import argparse
 import json
@@ -16,8 +17,7 @@ def audit(model: Path) -> dict:
         if line and not line.startswith('#'):
             fields = line.split()
             points[int(fields[0])] = np.asarray(fields[1:4], dtype=np.float64)
-    lines = [line for line in (model / 'images.txt').read_text().splitlines()
-             if line and not line.startswith('#')]
+    lines = [line for line in (model / 'images.txt').read_text().splitlines() if line and not line.startswith('#')]
     errors = []
     for image_line, observation_line in zip(lines[::2], lines[1::2]):
         fields = image_line.split()
@@ -31,8 +31,7 @@ def audit(model: Path) -> dict:
         if not len(good):
             continue
         world = np.array([points[ids[i]] for i in good])
-        measured = np.array([[float(observations[3*i]), float(observations[3*i+1])]
-                             for i in good])
+        measured = np.array([[float(observations[3 * i]), float(observations[3 * i + 1])] for i in good])
         camera = world @ rotation.T + translation
         valid = camera[:, 2] > 0
         if not np.any(valid):
@@ -43,9 +42,12 @@ def audit(model: Path) -> dict:
         errors.extend(np.linalg.norm(projected - measured[valid], axis=1))
     if not errors:
         raise ValueError('No visible COLMAP observations')
-    return {'observations': len(errors), 'median_px': float(np.median(errors)),
-            'p90_px': float(np.percentile(errors, 90)),
-            'p99_px': float(np.percentile(errors, 99))}
+    return {
+        'observations': len(errors),
+        'median_px': float(np.median(errors)),
+        'p90_px': float(np.percentile(errors, 90)),
+        'p99_px': float(np.percentile(errors, 99)),
+    }
 
 
 def main() -> None:

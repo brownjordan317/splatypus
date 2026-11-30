@@ -1,2 +1,1 @@
-"""Multi-view depth: VGGT inference, patch refinement, and propagation.
-"""
+"""Multi-view depth: VGGT inference, patch refinement, and propagation."""

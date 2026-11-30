@@ -1,7 +1,8 @@
 """The DA3 window must be sized to the memory the card actually has."""
+
 from recon.depth.multiview.da3 import MIN_WINDOW, fitting_window, windows
 
-GIB = 2 ** 30
+GIB = 2**30
 
 
 def test_a_large_card_keeps_the_measured_default():

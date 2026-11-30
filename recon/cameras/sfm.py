@@ -5,6 +5,7 @@ parallel, runs the incremental mapper with a progress bar (or builds the model f
 given cameras, initialised_model), and prepares text
 models for per-frame focal refinement and for rescaling to working frames.
 """
+
 from __future__ import annotations
 
 import shutil
@@ -23,12 +24,7 @@ SIMPLE_RADIAL = 2
 RADIAL = 3
 
 
-
-
-
-
-def install_per_image_cameras(database: Path, matrices: dict[int, np.ndarray],
-                              width: int, height: int) -> None:
+def install_per_image_cameras(database: Path, matrices: dict[int, np.ndarray], width: int, height: int) -> None:
     """Give every image its supplied, fixed PINHOLE camera."""
     with sqlite3.connect(database) as connection:
         images = connection.execute('SELECT image_id, name FROM images').fetchall()
@@ -36,36 +32,44 @@ def install_per_image_cameras(database: Path, matrices: dict[int, np.ndarray],
             raise ValueError('Per-frame intrinsics and COLMAP images differ')
         for image_id, name in images:
             matrix = matrices[int(Path(name).stem)]
-            params = np.array([matrix[0, 0], matrix[1, 1], matrix[0, 2], matrix[1, 2]],
-                              dtype='<f8')
+            params = np.array([matrix[0, 0], matrix[1, 1], matrix[0, 2], matrix[1, 2]], dtype='<f8')
             camera_id = image_id + 1
             connection.execute(
                 'INSERT INTO cameras(camera_id, model, width, height, params, prior_focal_length) '
-                'VALUES (?, 1, ?, ?, ?, 1)', (camera_id, width, height, params.tobytes()))
-            connection.execute('UPDATE images SET camera_id=? WHERE image_id=?',
-                               (camera_id, image_id))
+                'VALUES (?, 1, ?, ?, ?, 1)',
+                (camera_id, width, height, params.tobytes()),
+            )
+            connection.execute('UPDATE images SET camera_id=? WHERE image_id=?', (camera_id, image_id))
         connection.execute('DELETE FROM cameras WHERE camera_id=1')
 
 
-def create_database(database: Path, colmap: Path, names: list[str],
-                    width: int, height: int, model: str = 'simple_pinhole') -> None:
+def create_database(
+    database: Path, colmap: Path, names: list[str], width: int, height: int, model: str = 'simple_pinhole'
+) -> None:
     """Create a COLMAP database with one shared camera at COLMAP's default prior.
 
     simple_pinhole has one focal length; pinhole has separate x and y focal lengths
     (non-square pixels, as on DTU's camera); radial is one focal plus k1, k2, radial1 one focal plus k1
     (recon.cameras.lens)."""
-    subprocess.run([str(colmap), 'database_creator', '--database_path', str(database)],
-                   check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(
+        [str(colmap), 'database_creator', '--database_path', str(database)], check=True, stdout=subprocess.DEVNULL
+    )
     focal = 1.2 * max(width, height)
     model_id = {'simple_pinhole': SIMPLE_PINHOLE, 'pinhole': PINHOLE, 'radial': RADIAL, 'radial1': SIMPLE_RADIAL}[model]
     focals = [focal, focal] if model == 'pinhole' else [focal]
-    params = np.array(focals + [width / 2, height / 2] + {'radial': [0., 0.], 'radial1': [0.]}.get(model, []), dtype='<f8')
+    params = np.array(
+        focals + [width / 2, height / 2] + {'radial': [0.0, 0.0], 'radial1': [0.0]}.get(model, []), dtype='<f8'
+    )
     with sqlite3.connect(database) as connection:
         connection.execute(
             'INSERT INTO cameras(camera_id, model, width, height, params, prior_focal_length) '
-            'VALUES (1, ?, ?, ?, ?, 0)', (model_id, width, height, params.tobytes()))
-        connection.executemany('INSERT INTO images(image_id, name, camera_id) VALUES (?, ?, 1)',
-                               [(index + 1, name) for index, name in enumerate(names)])
+            'VALUES (1, ?, ?, ?, ?, 0)',
+            (model_id, width, height, params.tobytes()),
+        )
+        connection.executemany(
+            'INSERT INTO images(image_id, name, camera_id) VALUES (?, ?, 1)',
+            [(index + 1, name) for index, name in enumerate(names)],
+        )
 
 
 def replace_features(database: Path, features: dict[str, dict[str, np.ndarray]]) -> None:
@@ -80,15 +84,21 @@ def replace_features(database: Path, features: dict[str, dict[str, np.ndarray]])
             descriptor_values = feature['descriptors']
             # COLMAP's raw-match verifier uses keypoints; 128-byte descriptors
             # are retained only to satisfy its database schema.
-            descriptors = (np.ascontiguousarray(np.clip(descriptor_values * 512, 0, 255), dtype=np.uint8)
-                           if descriptor_values.shape[1] == 128
-                           else np.zeros((len(points), 128), dtype=np.uint8))
+            descriptors = (
+                np.ascontiguousarray(np.clip(descriptor_values * 512, 0, 255), dtype=np.uint8)
+                if descriptor_values.shape[1] == 128
+                else np.zeros((len(points), 128), dtype=np.uint8)
+            )
             if points.ndim != 2 or points.shape[1] != 2 or descriptors.shape != (len(points), 128):
                 raise ValueError(f'Invalid LightGlue features: {name}')
-            connection.execute('INSERT INTO keypoints(image_id, rows, cols, data) VALUES (?, ?, 2, ?)',
-                               (image_id, len(points), points.tobytes()))
-            connection.execute('INSERT INTO descriptors(image_id, rows, cols, data) VALUES (?, ?, 128, ?)',
-                               (image_id, len(points), descriptors.tobytes()))
+            connection.execute(
+                'INSERT INTO keypoints(image_id, rows, cols, data) VALUES (?, ?, 2, ?)',
+                (image_id, len(points), points.tobytes()),
+            )
+            connection.execute(
+                'INSERT INTO descriptors(image_id, rows, cols, data) VALUES (?, ?, 128, ?)',
+                (image_id, len(points), descriptors.tobytes()),
+            )
 
 
 def run_mapper(command: list[str], log: Path, images: int, env: dict) -> None:
@@ -108,14 +118,23 @@ def run_mapper(command: list[str], log: Path, images: int, env: dict) -> None:
                             registered = count
                 if finished:
                     break
-                time.sleep(.5)
+                time.sleep(0.5)
     progress.close()
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)
 
 
-def initialised_model(database: Path, cameras: Path, scale: float, output: Path, colmap: str, env: dict,
-                      rounds: int, refine_focal: bool, log: Path) -> Path:
+def initialised_model(
+    database: Path,
+    cameras: Path,
+    scale: float,
+    output: Path,
+    colmap: str,
+    env: dict,
+    rounds: int,
+    refine_focal: bool,
+    log: Path,
+) -> Path:
     """A registered model from given cameras instead of incremental mapping.
 
     cameras is a text model (e.g. recon.cameras.feedforward) at the working
@@ -129,14 +148,20 @@ def initialised_model(database: Path, cameras: Path, scale: float, output: Path,
     with sqlite3.connect(database) as connection:
         camera_id, width, height = connection.execute('SELECT camera_id, width, height FROM cameras').fetchone()
         ids = {name: image_id for image_id, name in connection.execute('SELECT image_id, name FROM images')}
-    rows = [line.split() for line in (cameras / 'cameras.txt').read_text().splitlines()
-            if line and not line.startswith('#')]
+    rows = [
+        line.split() for line in (cameras / 'cameras.txt').read_text().splitlines() if line and not line.startswith('#')
+    ]
     focal = float(np.median([float(row[4]) for row in rows])) * scale
-    poses = [line.split() for line in (cameras / 'images.txt').read_text().splitlines()
-             if line and not line.startswith('#') and len(line.split()) >= 10]
+    poses = [
+        line.split()
+        for line in (cameras / 'images.txt').read_text().splitlines()
+        if line and not line.startswith('#') and len(line.split()) >= 10
+    ]
     source = output / 'init'
     source.mkdir(parents=True, exist_ok=True)
-    (source / 'cameras.txt').write_text(f'{camera_id} SIMPLE_PINHOLE {width} {height} {focal} {width / 2} {height / 2}\n')
+    (source / 'cameras.txt').write_text(
+        f'{camera_id} SIMPLE_PINHOLE {width} {height} {focal} {width / 2} {height / 2}\n'
+    )
     images = []
     for fields in poses:
         if fields[9] in ids:
@@ -144,35 +169,60 @@ def initialised_model(database: Path, cameras: Path, scale: float, output: Path,
     (source / 'images.txt').write_text('\n'.join(images) + '\n')
     (source / 'points3D.txt').write_text('')
     with log.open('w') as stream:
-        run = lambda *args: subprocess.run([colmap, *map(str, args)], check=True, env=env, stdout=stream,
-                                           stderr=subprocess.STDOUT)
+        run = lambda *args: subprocess.run(
+            [colmap, *map(str, args)], check=True, env=env, stdout=stream, stderr=subprocess.STDOUT
+        )
         for index in range(max(rounds, 0) + 1):
             triangulated = output / f'triangulated_{index}'
             triangulated.mkdir(exist_ok=True)
-            run('point_triangulator', '--database_path', database, '--image_path', output,
-                '--input_path', source, '--output_path', triangulated)
+            run(
+                'point_triangulator',
+                '--database_path',
+                database,
+                '--image_path',
+                output,
+                '--input_path',
+                source,
+                '--output_path',
+                triangulated,
+            )
             if index == rounds:
                 return triangulated
             adjusted = output / f'adjusted_{index}'
             adjusted.mkdir(exist_ok=True)
-            run('bundle_adjuster', '--input_path', triangulated, '--output_path', adjusted,
-                '--BundleAdjustment.refine_focal_length', int(refine_focal),
-                '--BundleAdjustment.refine_principal_point', 0, '--BundleAdjustment.refine_extra_params', 0,
-                '--BundleAdjustment.max_num_iterations', 300)
+            run(
+                'bundle_adjuster',
+                '--input_path',
+                triangulated,
+                '--output_path',
+                adjusted,
+                '--BundleAdjustment.refine_focal_length',
+                int(refine_focal),
+                '--BundleAdjustment.refine_principal_point',
+                0,
+                '--BundleAdjustment.refine_extra_params',
+                0,
+                '--BundleAdjustment.max_num_iterations',
+                300,
+            )
             # Next round: the adjusted cameras, without points (re-triangulated from scratch).
             source = output / f'cameras_{index}'
             source.mkdir(exist_ok=True)
             run('model_converter', '--input_path', adjusted, '--output_path', source, '--output_type', 'TXT')
             # Pose lines have 10 fields; observation lines a multiple of 3 (possibly none).
-            body = [line for line in (source / 'images.txt').read_text().splitlines()
-                    if not line.startswith('#') and len(line.split()) == 10]
+            body = [
+                line
+                for line in (source / 'images.txt').read_text().splitlines()
+                if not line.startswith('#') and len(line.split()) == 10
+            ]
             (source / 'images.txt').write_text('\n'.join(sum(([pose, ''] for pose in body), [])) + '\n')
             (source / 'points3D.txt').write_text('')
     return source
 
 
-def verify_matches(database: Path, blocks: list[str], workdir: Path, colmap: str,
-                   workers: int, env: dict, log: Path) -> None:
+def verify_matches(
+    database: Path, blocks: list[str], workdir: Path, colmap: str, workers: int, env: dict, log: Path
+) -> None:
     """Geometrically verify raw matches with parallel COLMAP importers.
 
     COLMAP 3.9 verifies imported raw matches on one thread, so pair chunks run in
@@ -185,9 +235,9 @@ def verify_matches(database: Path, blocks: list[str], workdir: Path, colmap: str
     connection = sqlite3.connect(database)
     connection.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     connection.close()
-    chunks = [chunk for chunk in np.array_split(np.arange(len(blocks)),
-                                                max(1, min(workers, len(blocks) // 8)))
-              if len(chunk)]
+    chunks = [
+        chunk for chunk in np.array_split(np.arange(len(blocks)), max(1, min(workers, len(blocks) // 8))) if len(chunk)
+    ]
     processes = []
     with log.open('w') as stream:
         for index, chunk in enumerate(chunks):
@@ -195,11 +245,27 @@ def verify_matches(database: Path, blocks: list[str], workdir: Path, colmap: str
             chunk_list = workdir / f'{index}.txt'
             shutil.copy2(database, chunk_db)
             chunk_list.write_text(''.join(blocks[position] for position in chunk))
-            processes.append(subprocess.Popen(
-                [colmap, 'matches_importer', '--database_path', str(chunk_db),
-                 '--match_list_path', str(chunk_list), '--match_type', 'raw',
-                 '--SiftMatching.use_gpu', '0', '--SiftMatching.num_threads', '1'],
-                env=env, stdout=stream, stderr=subprocess.STDOUT))
+            processes.append(
+                subprocess.Popen(
+                    [
+                        colmap,
+                        'matches_importer',
+                        '--database_path',
+                        str(chunk_db),
+                        '--match_list_path',
+                        str(chunk_list),
+                        '--match_type',
+                        'raw',
+                        '--SiftMatching.use_gpu',
+                        '0',
+                        '--SiftMatching.num_threads',
+                        '1',
+                    ],
+                    env=env,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                )
+            )
         failed = [process.args for process in processes if process.wait()]
     if failed:
         raise RuntimeError(f'COLMAP match verification failed; see {log}')
@@ -207,8 +273,7 @@ def verify_matches(database: Path, blocks: list[str], workdir: Path, colmap: str
         for index in range(len(chunks)):
             connection.execute('ATTACH DATABASE ? AS chunk', (str(workdir / f'{index}.db'),))
             connection.execute('INSERT INTO matches SELECT * FROM chunk.matches')
-            connection.execute('INSERT INTO two_view_geometries '
-                               'SELECT * FROM chunk.two_view_geometries')
+            connection.execute('INSERT INTO two_view_geometries SELECT * FROM chunk.two_view_geometries')
             connection.commit()
             connection.execute('DETACH DATABASE chunk')
     shutil.rmtree(workdir)
@@ -221,8 +286,7 @@ def split_cameras(model: Path) -> None:
         if line and not line.startswith('#'):
             fields = line.split()
             cameras[fields[0]] = fields[1:]
-    entries = [line for line in (model / 'images.txt').read_text().splitlines()
-               if not line.startswith('#')]
+    entries = [line for line in (model / 'images.txt').read_text().splitlines() if not line.startswith('#')]
     camera_lines, image_lines = [], []
     for pose, observations in zip(entries[::2], entries[1::2]):
         fields = pose.split()
@@ -281,9 +345,13 @@ def normalize_depth(model: Path, target: float) -> float:
         fields = pose.split()
         q = np.array([float(v) for v in fields[1:5]])
         w, x, y, z = q / np.linalg.norm(q)
-        rotation = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-                             [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-                             [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        rotation = np.array(
+            [
+                [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+            ]
+        )
         translation = np.array([float(v) for v in fields[5:8]])
         ids = [int(v) for v in observations.split()[2::3] if int(v) in points]
         if ids:

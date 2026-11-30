@@ -1,4 +1,5 @@
 """Read fixed or per-image pinhole intrinsics from a COLMAP text model."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,8 +20,7 @@ def parse_cameras(model_dir: Path) -> dict[int, np.ndarray]:
             fy = fx
         else:
             raise ValueError('Only PINHOLE and SIMPLE_PINHOLE COLMAP cameras are supported')
-        cameras[int(fields[0])] = np.array(
-            [[fx, 0, cx], [0, fy, cy], [0, 0, 1.]], dtype=np.float64)
+        cameras[int(fields[0])] = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]], dtype=np.float64)
     if not cameras:
         raise ValueError(f'No cameras in {model_dir}')
     return cameras
@@ -29,8 +29,7 @@ def parse_cameras(model_dir: Path) -> dict[int, np.ndarray]:
 def frame_intrinsics(model_dir: Path) -> dict[int, np.ndarray]:
     """Map numbered image frames to their calibrated cameras."""
     cameras = parse_cameras(model_dir)
-    lines = [line for line in (model_dir / 'images.txt').read_text().splitlines()
-             if line and not line.startswith('#')]
+    lines = [line for line in (model_dir / 'images.txt').read_text().splitlines() if line and not line.startswith('#')]
     if len(lines) % 2:
         raise ValueError('Invalid COLMAP image/observation lines')
     result = {}
@@ -43,9 +42,9 @@ def frame_intrinsics(model_dir: Path) -> dict[int, np.ndarray]:
     return result
 
 
-def load_dataset_intrinsics(directory: Path, frame_ids: list[int],
-                            image_size: tuple[int, int],
-                            calibration_size: tuple[int, int]) -> dict[int, np.ndarray]:
+def load_dataset_intrinsics(
+    directory: Path, frame_ids: list[int], image_size: tuple[int, int], calibration_size: tuple[int, int]
+) -> dict[int, np.ndarray]:
     """Scale the dataset's per-frame 3x3 matrices to working image pixels."""
     width, height = image_size
     source_width, source_height = calibration_size
@@ -60,9 +59,7 @@ def load_dataset_intrinsics(directory: Path, frame_ids: list[int],
         matrix = matrix.copy()
         matrix[0] *= width / source_width
         matrix[1] *= height / source_height
-        if (matrix[0, 0] <= 0 or matrix[1, 1] <= 0
-                or not 0 < matrix[0, 2] < width
-                or not 0 < matrix[1, 2] < height):
+        if matrix[0, 0] <= 0 or matrix[1, 1] <= 0 or not 0 < matrix[0, 2] < width or not 0 < matrix[1, 2] < height:
             raise ValueError(f'Intrinsic matrix does not fit frame: {path}')
         matrices[number] = matrix
     return matrices

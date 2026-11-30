@@ -7,17 +7,19 @@ test.py); the loop over photos is ours. Each photo's layers are fitted to our de
 the layers), over pixels where ours exists. Writes OUTPUT/near/<frame>_grounded.npy (the nearest valid layer: the surface a
 camera ray meets first, glass included) and OUTPUT/far/<frame>_grounded.npy (the farthest valid layer).
 seegroup_depth.py IMAGES WORKING_FRAMES OUR_DEPTH OUTPUT"""
+
 import json, sys, time
 from pathlib import Path
 import cv2, numpy as np, torch
 
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / 'third_party/SeeGroup'))
-from model import init_model                                         # noqa: E402
-from util.config import get_config_from_path                         # noqa: E402
+from model import init_model  # noqa: E402
+from util.config import get_config_from_path  # noqa: E402
 
 images, frames, ours, out = (Path(x) for x in sys.argv[1:5])
-(out / 'near').mkdir(parents=True, exist_ok=True); (out / 'far').mkdir(parents=True, exist_ok=True)
+(out / 'near').mkdir(parents=True, exist_ok=True)
+(out / 'far').mkdir(parents=True, exist_ok=True)
 config = get_config_from_path(str(root / 'third_party/SeeGroup/config/val.py'))
 config['local_rank'] = 0
 config['pretrained_from'] = str(root / 'runs/models/seegroup/seegroup.pth')
@@ -41,12 +43,16 @@ def fit(x, y):
 
 for path in working:
     n = int(path.stem)
-    src = next(iter(sorted(images.glob(f'*{n:06d}.png'))), None) if not (images / f'{n:08d}.png').is_file() else images / f'{n:08d}.png'
+    src = (
+        next(iter(sorted(images.glob(f'*{n:06d}.png'))), None)
+        if not (images / f'{n:08d}.png').is_file()
+        else images / f'{n:08d}.png'
+    )
     rgb = cv2.cvtColor(cv2.imread(str(src)), cv2.COLOR_BGR2RGB).astype(np.float32) / 255
     x = torch.from_numpy(((rgb - mean) / std).transpose(2, 0, 1)).float()[None].cuda()
     with torch.inference_mode():
         r = model.forward_unscale({'image': x})
-    depth = r['depth'][0]                                             # layers x h x w
+    depth = r['depth'][0]  # layers x h x w
     valid = r['valid_mask'][0] > 0
     sortable = depth.masked_fill(~valid, 1e5)
     layers, _ = sortable.sort(dim=0)
@@ -62,9 +68,24 @@ for path in working:
     for name, layer in (('near', near), ('far', far)):
         v = a * layer + b
         np.save(out / name / f'{n:08d}_grounded.npy', np.where((layer > 0) & (v > 0), v, 0).astype(np.float32))
-    report.append({'frame': n, 'scale': float(a), 'offset': float(b), 'fit_error': e, 'multi_layer_share': float((count > 1).mean())})
+    report.append(
+        {
+            'frame': n,
+            'scale': float(a),
+            'offset': float(b),
+            'fit_error': e,
+            'multi_layer_share': float((count > 1).mean()),
+        }
+    )
 run = time.time() - t1
-(out / 'candidate.json').write_text(json.dumps({'method': 'SeeGroup, per-frame robust fit to our depth', 'load_s': load, 'run_s': run,
-                                                 'frames': report}, indent=1) + '\n')
-print(f'SeeGroup: load {load:.0f} s, {len(working)} photos in {run:.0f} s ({run / len(working):.2f} s per photo); '
-      f'fit error median {np.median([r["fit_error"] for r in report]):.4f}; pixels with more than one layer {np.median([r["multi_layer_share"] for r in report]) * 100:.1f}%')
+(out / 'candidate.json').write_text(
+    json.dumps(
+        {'method': 'SeeGroup, per-frame robust fit to our depth', 'load_s': load, 'run_s': run, 'frames': report},
+        indent=1,
+    )
+    + '\n'
+)
+print(
+    f'SeeGroup: load {load:.0f} s, {len(working)} photos in {run:.0f} s ({run / len(working):.2f} s per photo); '
+    f'fit error median {np.median([r["fit_error"] for r in report]):.4f}; pixels with more than one layer {np.median([r["multi_layer_share"] for r in report]) * 100:.1f}%'
+)

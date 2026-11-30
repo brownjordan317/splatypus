@@ -24,7 +24,7 @@ def _masks(directory: Path, white: bool) -> None:
     directory.mkdir(parents=True)
     for k in range(3):
         mask = np.full((10, 10), 255 if white else 0, np.uint8)
-        mask[:4, :4] = 255                              # only landmark 1 lies inside the object
+        mask[:4, :4] = 255  # only landmark 1 lies inside the object
         cv2.imwrite(str(directory / f'{k:08d}.png'), mask)
 
 
@@ -36,10 +36,13 @@ def _landmarks(output: Path) -> int:
 def test_object_landmarks_follow_the_given_masks_not_the_sequence_placeholders(tmp_path):
     model = _model(tmp_path)
     sequence = tmp_path / 'prepared'
-    _masks(sequence / 'masks', white=True)             # make construct's all-white placeholders for scene depth
-    _masks(sequence / 'masks_supplied', white=False)   # the capture's object masks
-    run = lambda out, *extra: subprocess.run([sys.executable, '-m', 'recon.cameras.export', str(model), str(out),
-                                              '--sequence', str(sequence), *extra], check=True, capture_output=True)
+    _masks(sequence / 'masks', white=True)  # make construct's all-white placeholders for scene depth
+    _masks(sequence / 'masks_supplied', white=False)  # the capture's object masks
+    run = lambda out, *extra: subprocess.run(
+        [sys.executable, '-m', 'recon.cameras.export', str(model), str(out), '--sequence', str(sequence), *extra],
+        check=True,
+        capture_output=True,
+    )
     run(tmp_path / 'placeholder')
     run(tmp_path / 'object', '--masks', str(sequence / 'masks_supplied'))
     assert _landmarks(tmp_path / 'placeholder') == 2

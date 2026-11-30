@@ -10,6 +10,7 @@ listed), over the whole frame for the whole-frame panels and over the crop for t
 the depth is. Brightness follows the surface's normal shading (as
 runs/tnt_diag/depth_stages.py) so seams and bumps stay visible; white = no depth. Labels are set in LaTeX.
 """
+
 import os
 import sys
 from pathlib import Path
@@ -33,7 +34,7 @@ if not photo_path.is_file():
 photo = cv2.imread(str(photo_path))
 H, W = photo.shape[:2]
 v, u = np.mgrid[:H, :W].astype(np.float32)
-rays = np.stack(((u + .5 - K[0, 2]) / K[0, 0], (v + .5 - K[1, 2]) / K[1, 1], np.ones_like(u)), -1)
+rays = np.stack(((u + 0.5 - K[0, 2]) / K[0, 0], (v + 0.5 - K[1, 2]) / K[1, 1], np.ones_like(u)), -1)
 
 
 def resized(depth: np.ndarray) -> np.ndarray:
@@ -41,9 +42,9 @@ def resized(depth: np.ndarray) -> np.ndarray:
 
 
 def colour_map(depth: np.ndarray, light: np.ndarray, rng) -> np.ndarray:
-    v = 1 - np.interp(depth, rng, np.linspace(0, 1, len(rng)))           # near = bright
+    v = 1 - np.interp(depth, rng, np.linspace(0, 1, len(rng)))  # near = bright
     colour = cv2.applyColorMap((v * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS).astype(np.float32)
-    img = colour * (.45 + .65 * light[..., None])
+    img = colour * (0.45 + 0.65 * light[..., None])
     img[~(depth > 0)] = 255
     return np.clip(img, 0, 255).astype(np.uint8)
 
@@ -58,7 +59,8 @@ def shade(depth: np.ndarray):
 
 
 zw, zh = round(W / zoom), round(H / zoom)
-x0 = int(np.clip(cx * W - zw / 2, 0, W - zw)); y0 = int(np.clip(cy * H - zh / 2, 0, H - zh))
+x0 = int(np.clip(cx * W - zw / 2, 0, W - zw))
+y0 = int(np.clip(cy * H - zh / 2, 0, H - zh))
 crop = (slice(y0, y0 + zh), slice(x0, x0 + zw))
 
 
@@ -74,7 +76,8 @@ source = dict(items).get(os.environ.get('RANGE_FROM', items[-1][0]))
 ref = resized(np.load(Path(source) / f'{frame:08d}_grounded.npy').astype(np.float32))
 valid = ref > 0
 q = np.linspace(1, 99, 50)
-whole = np.percentile(ref[valid], q); part = np.percentile(ref[crop][valid[crop]], q)
+whole = np.percentile(ref[valid], q)
+part = np.percentile(ref[crop][valid[crop]], q)
 for label, d in items:
     f = Path(d) / f'{frame:08d}_grounded.npy'
     if not f.is_file():

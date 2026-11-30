@@ -1,2 +1,1 @@
-"""Scores: MobileBrick mesh and shape, DTU chamfer, poses, reprojection.
-"""
+"""Scores: MobileBrick mesh and shape, DTU chamfer, poses, reprojection."""

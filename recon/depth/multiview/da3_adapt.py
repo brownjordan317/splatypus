@@ -24,6 +24,7 @@ all other pixels, so the head cannot drift where nothing supervises it.
 Output: the adapted head's weights, loaded by recon.depth.multiview.da3
 --head-weights to predict the scene's depth again.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -49,8 +50,9 @@ def affine_fit(prediction: np.ndarray, target: np.ndarray) -> tuple[float, float
     return float(scale), float(shift)
 
 
-def window_features(api, images: list[np.ndarray], extrinsics: np.ndarray, matrices: np.ndarray,
-                    process_res: int, head=None) -> tuple[list[torch.Tensor], tuple[int, int], torch.Tensor]:
+def window_features(
+    api, images: list[np.ndarray], extrinsics: np.ndarray, matrices: np.ndarray, process_res: int, head=None
+) -> tuple[list[torch.Tensor], tuple[int, int], torch.Tensor]:
     """One window through DA3's frozen backbone: its feature layers (fp16, CPU), the processed image size
     and the depth (S, H, W) of `head` (default: DA3's own). Call under torch.no_grad()."""
     net = api.model
@@ -63,7 +65,7 @@ def window_features(api, images: list[np.ndarray], extrinsics: np.ndarray, matri
             token = net.cam_enc(ex_n, in_t, imgs.shape[-2:])
         feats, _ = net.backbone(imgs, cam_token=token, export_feat_layers=[], ref_view_strategy='saddle_balanced')
     height, width = imgs.shape[-2:]
-    layers = [feat[0].half().cpu() for feat in feats]                 # (1, S, N, C) each
+    layers = [feat[0].half().cpu() for feat in feats]  # (1, S, N, C) each
     base = (head or net.head)([(layer.cuda().float(),) for layer in layers], height, width, patch_start_idx=0)['depth']
     del feats, imgs
     torch.cuda.empty_cache()
@@ -81,19 +83,22 @@ def main() -> None:
     p.add_argument('--window', type=int, default=16)
     p.add_argument('--step', type=int, default=8)
     p.add_argument('--process-res', type=int, default=756)
-    p.add_argument('--label-quantile', type=float, default=.5)
-    p.add_argument('--anchor', type=float, default=.1)
+    p.add_argument('--label-quantile', type=float, default=0.5)
+    p.add_argument('--anchor', type=float, default=0.1)
     p.add_argument('--steps', type=int, default=300)
     p.add_argument('--frames-per-step', type=int, default=4)
     p.add_argument('--lr', type=float, default=1e-5)
     a = p.parse_args()
     from depth_anything_3.api import DepthAnything3
+
     intrinsics, _, frames = parse_model(a.colmap_model)
     with spinner(f'Loading {a.checkpoint}'), contextlib.redirect_stdout(io.StringIO()):
         api = DepthAnything3.from_pretrained(a.checkpoint).to('cuda').eval()
     net = api.model
-    images = [cv2.cvtColor(cv2.imread(str(a.sequence / 'frames' / f'{number:08d}.png')), cv2.COLOR_BGR2RGB)
-              for number, *_ in frames]
+    images = [
+        cv2.cvtColor(cv2.imread(str(a.sequence / 'frames' / f'{number:08d}.png')), cv2.COLOR_BGR2RGB)
+        for number, *_ in frames
+    ]
     extrinsics = np.tile(np.eye(4, dtype=np.float32), (len(frames), 1, 1))
     for i, (_, rotation, translation, _) in enumerate(frames):
         extrinsics[i, :3, :3], extrinsics[i, :3, 3] = rotation, translation
@@ -105,14 +110,15 @@ def main() -> None:
     with torch.no_grad():
         for window in bar(windows(len(frames), a.window, a.step), desc='DA3 features', unit='window'):
             index = list(window)
-            layers, size, base = window_features(api, [images[i] for i in index], extrinsics[index],
-                                                 matrices[index], a.process_res)
+            layers, size, base = window_features(
+                api, [images[i] for i in index], extrinsics[index], matrices[index], a.process_res
+            )
             cache.append({'index': index, 'layers': layers, 'size': size, 'base': base})
 
     # 2. Labels per (window, slot): targets in DA3's output scale, label mask, anchor mask.
     samples = []
     for item in cache:
-        height, width = item['base'].shape[-2:]                              # head output resolution
+        height, width = item['base'].shape[-2:]  # head output resolution
         for slot, i in enumerate(item['index']):
             number = frames[i][0]
             target_path = a.target_dir / f'{number:08d}_grounded.npy'
@@ -122,7 +128,7 @@ def main() -> None:
                 continue
             resize = lambda x: cv2.resize(x.astype(np.float32), (width, height), interpolation=cv2.INTER_NEAREST)
             target, confidence = resize(np.load(target_path)), resize(np.load(confidence_path))
-            obj = resize((mask > 127).astype(np.float32)) > .5
+            obj = resize((mask > 127).astype(np.float32)) > 0.5
             base = item['base'][slot].numpy()
             valid = obj & (target > 0) & (base > 0)
             if valid.sum() < 500:
@@ -133,8 +139,15 @@ def main() -> None:
                 continue
             target_head = np.where(label, (target - shift) / scale, 0).astype(np.float32)
             label &= target_head > 0
-            samples.append({'window': item, 'slot': slot, 'target': torch.from_numpy(target_head),
-                            'label': torch.from_numpy(label), 'anchor': torch.from_numpy(~label & (base > 0))})
+            samples.append(
+                {
+                    'window': item,
+                    'slot': slot,
+                    'target': torch.from_numpy(target_head),
+                    'label': torch.from_numpy(label),
+                    'anchor': torch.from_numpy(~label & (base > 0)),
+                }
+            )
     if not samples:
         raise SystemExit('No labelled frames')
 
@@ -153,7 +166,7 @@ def main() -> None:
         slots = [s['slot'] for s in chosen]
         layers = [(layer[:, slots].cuda().float(),) for layer in item['layers']]
         height, width = item['size']
-        prediction = head(layers, height, width, patch_start_idx=0)['depth'][0]   # (k, H, W)
+        prediction = head(layers, height, width, patch_start_idx=0)['depth'][0]  # (k, H, W)
         target = torch.stack([s['target'] for s in chosen]).cuda()
         label = torch.stack([s['label'] for s in chosen]).cuda()
         anchor = torch.stack([s['anchor'] for s in chosen]).cuda()
@@ -169,11 +182,21 @@ def main() -> None:
     head.eval()
     a.output.parent.mkdir(parents=True, exist_ok=True)
     torch.save({k: v.detach().cpu() for k, v in head.state_dict().items()}, a.output)
-    report = {'checkpoint': a.checkpoint, 'frames': len(samples), 'steps': a.steps, 'lr': a.lr,
-              'label_quantile': a.label_quantile, 'anchor': a.anchor, 'seconds': time.time() - started,
-              'loss_first_20': float(np.mean(losses[:20])), 'loss_last_20': float(np.mean(losses[-20:]))}
+    report = {
+        'checkpoint': a.checkpoint,
+        'frames': len(samples),
+        'steps': a.steps,
+        'lr': a.lr,
+        'label_quantile': a.label_quantile,
+        'anchor': a.anchor,
+        'seconds': time.time() - started,
+        'loss_first_20': float(np.mean(losses[:20])),
+        'loss_last_20': float(np.mean(losses[-20:])),
+    }
     a.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
-    done(f"DA3 head adapted on {len(samples)} frames: loss {report['loss_first_20']:.4f} -> {report['loss_last_20']:.4f}")
+    done(
+        f"DA3 head adapted on {len(samples)} frames: loss {report['loss_first_20']:.4f} -> {report['loss_last_20']:.4f}"
+    )
 
 
 if __name__ == '__main__':

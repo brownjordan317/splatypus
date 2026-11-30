@@ -10,6 +10,7 @@ file's date. Load it with `pandas.read_csv('runs/scores.csv')`.
   python3 -m recon.evaluation.scores            (rewrites runs/scores.csv)
   python3 -m recon.evaluation.scores --import OLD.json   (also takes rows from a {path: metrics} JSON)
 """
+
 from __future__ import annotations
 
 import argparse
@@ -20,8 +21,21 @@ from pathlib import Path
 
 ROOT = Path('runs')
 TABLE = ROOT / 'scores.csv'
-FIELDS = ['benchmark', 'scene', 'run', 'file', 'chamfer_mm', 'accuracy_mm', 'completeness_mm', 'shape_chamfer_mm',
-          'fscore', 'precision', 'recall', 'date', 'present']
+FIELDS = [
+    'benchmark',
+    'scene',
+    'run',
+    'file',
+    'chamfer_mm',
+    'accuracy_mm',
+    'completeness_mm',
+    'shape_chamfer_mm',
+    'fscore',
+    'precision',
+    'recall',
+    'date',
+    'present',
+]
 TNT = ('Barn', 'Caterpillar', 'Courthouse', 'Ignatius', 'Meetingroom', 'Truck')
 
 
@@ -58,7 +72,11 @@ def collect(extra: list[Path]) -> list[dict]:
                 row.update(date='', present='no')
                 rows[(row['run'], row['file'])] = row
     for path in ROOT.rglob('*.json'):
-        if 'metrics' not in path.parts or path.parts[1] == 'models' or not (path.name.endswith('_dtu.json') or path.name.startswith('tnt')):
+        if (
+            'metrics' not in path.parts
+            or path.parts[1] == 'models'
+            or not (path.name.endswith('_dtu.json') or path.name.startswith('tnt'))
+        ):
             continue
         try:
             row = describe(path.relative_to(ROOT), json.loads(path.read_text()))
@@ -79,7 +97,9 @@ def main() -> None:
         writer = csv.DictWriter(stream, FIELDS, extrasaction='ignore')
         writer.writeheader()
         writer.writerows(rows)
-    print(f'{len(rows)} scores in {TABLE} ({sum(r.get("present") == "yes" for r in rows)} with their run still on disk)')
+    print(
+        f'{len(rows)} scores in {TABLE} ({sum(r.get("present") == "yes" for r in rows)} with their run still on disk)'
+    )
 
 
 if __name__ == '__main__':

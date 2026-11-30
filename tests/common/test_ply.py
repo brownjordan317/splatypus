@@ -17,7 +17,9 @@ def test_read_mesh_matches_open3d_on_our_ply(tmp_path):
     sphere.compute_vertex_normals()
     colours = rng.integers(0, 256, (len(sphere.vertices), 3)).astype(np.uint8)
     path = tmp_path / 'm.ply'
-    write_ply(path, np.asarray(sphere.vertices), colours, np.asarray(sphere.vertex_normals), np.asarray(sphere.triangles))
+    write_ply(
+        path, np.asarray(sphere.vertices), colours, np.asarray(sphere.vertex_normals), np.asarray(sphere.triangles)
+    )
     assert read_ply_arrays(path) is not None
     _same(read_mesh(path), o3d.io.read_triangle_mesh(str(path)))
 
@@ -25,7 +27,7 @@ def test_read_mesh_matches_open3d_on_our_ply(tmp_path):
 def test_read_mesh_matches_open3d_on_open3d_ply(tmp_path):
     sphere = o3d.geometry.TriangleMesh.create_sphere(1.0, 12)
     sphere.compute_vertex_normals()
-    sphere.paint_uniform_color([.2, .4, .6])
+    sphere.paint_uniform_color([0.2, 0.4, 0.6])
     path = tmp_path / 'o.ply'
     o3d.io.write_triangle_mesh(str(path), sphere)
     _same(read_mesh(path), o3d.io.read_triangle_mesh(str(path)))

@@ -20,6 +20,7 @@ Defects are kept out of the field rather than repaired in the mesh: repairing af
 surface (`remove_non_manifold_edges` took jeep's hull from 9 boundary edges to 20), while one-voxel necks
 and specks in the field never become bad edges at all.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -75,8 +76,10 @@ def tidy_field(occupancy: np.ndarray) -> np.ndarray:
 
 def finish(mesh: o3d.geometry.TriangleMesh, clean: bool) -> o3d.geometry.TriangleMesh:
     if clean:
-        mesh.remove_duplicated_vertices(); mesh.remove_degenerate_triangles()
-        mesh.remove_duplicated_triangles(); mesh.remove_unreferenced_vertices()
+        mesh.remove_duplicated_vertices()
+        mesh.remove_degenerate_triangles()
+        mesh.remove_duplicated_triangles()
+        mesh.remove_unreferenced_vertices()
     labels, counts, _ = mesh.cluster_connected_triangles()
     labels, counts = np.asarray(labels), np.asarray(counts)
     if len(counts) > 1:
@@ -99,6 +102,7 @@ def close_by_winding(a) -> None:
     silhouettes, which stops the closure bulging out through a large opening such as an object's base.
     """
     import igl
+
     mesh = o3d.io.read_triangle_mesh(str(a.mesh))
     if not len(mesh.triangles):
         raise ValueError(f'Empty mesh: {a.mesh}')
@@ -116,9 +120,8 @@ def close_by_winding(a) -> None:
     query = grid_points(low, shape, voxel, 'cpu').numpy().astype(np.float64)
     winding = np.empty(len(query))
     with spinner(f'Winding number at {len(query):,} points'):
-        for start in range(0, len(query), a.chunk):                 # the whole grid at once exhausts memory
-            winding[start:start + a.chunk] = igl.fast_winding_number(
-                vertices, faces, query[start:start + a.chunk])
+        for start in range(0, len(query), a.chunk):  # the whole grid at once exhausts memory
+            winding[start : start + a.chunk] = igl.fast_winding_number(vertices, faces, query[start : start + a.chunk])
     # Orientation decides the winding number's sign, and these meshes are wound inconsistently: a single
     # probe at the centroid called big_ben positive while its interior is -0.690. Decide from the interior
     # itself - inside the hull, eroded away from its boundary - and flip the faces, not just the field,
@@ -132,9 +135,9 @@ def close_by_winding(a) -> None:
     if a.signed_distance:
         with spinner(f'Signed distance at {len(query):,} points'):
             for start in range(0, len(query), a.chunk):
-                distance[start:start + a.chunk] = igl.signed_distance(
-                    query[start:start + a.chunk], vertices, faces,
-                    igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER)[0]
+                distance[start : start + a.chunk] = igl.signed_distance(
+                    query[start : start + a.chunk], vertices, faces, igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
+                )[0]
     # The winding number inside an *open* surface is 1 minus the openings' solid angle, which varies by
     # scene: measured over all 18 (2026-10-26) it runs 0.23 (castle, bridge) to 0.85 (cabin). A fixed 0.5 therefore
     # finds nothing inside the more open meshes and the closure collapses onto the bare hull (convertible:
@@ -163,7 +166,8 @@ def close_by_winding(a) -> None:
         raise SystemExit(
             f'Refusing to close {a.mesh}: the mesh is too open for its winding number to separate inside '
             f'from outside (interior winding {measured}, against {a.require_interior}). Closing it would '
-            f'produce a solid blob rather than a surface. Pass --require-interior 0 to override.')
+            f'produce a solid blob rather than a surface. Pass --require-interior 0 to override.'
+        )
     # A winding-number indicator only localises the surface to half a voxel, and smoothing blurs it
     # further; a true signed distance puts its zero set on the triangles themselves, and trilinear
     # interpolation of it is sub-voxel accurate, so the measured surface survives the re-meshing.
@@ -183,30 +187,38 @@ def close_by_winding(a) -> None:
     if a.blur > 0:
         field = ndimage.gaussian_filter(field, a.blur)
     field = np.pad(field, 2, constant_values=outside_value)
-    verts, faces_out, _, _ = marching_cubes(field, level=0., spacing=(voxel,) * 3)
-    closed = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(verts + low - 2 * voxel),
-                                       o3d.utility.Vector3iVector(faces_out))
+    verts, faces_out, _, _ = marching_cubes(field, level=0.0, spacing=(voxel,) * 3)
+    closed = o3d.geometry.TriangleMesh(
+        o3d.utility.Vector3dVector(verts + low - 2 * voxel), o3d.utility.Vector3iVector(faces_out)
+    )
     closed = finish(closed, a.clean)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     if not o3d.io.write_triangle_mesh(str(a.output), closed):
         raise OSError(a.output)
-    report = {'source': str(a.mesh), 'voxel': voxel, 'grid': shape.tolist(), 'threshold': a.threshold,
-              'hull_voxels_pct': float(occupancy.mean() * 100), 
-              'inside_voxels_pct': float((winding > threshold).mean() * 100), 'threshold_used': threshold,
-              'interior_winding': interior, 'orientation_flipped': bool(flipped),
-              'winding_at_centroid': interior,
-              'input_faces': len(faces), 'faces': len(closed.triangles),
-              'boundary_edges': len(np.asarray(closed.get_non_manifold_edges(allow_boundary_edges=False))),
-              'edge_manifold': bool(closed.is_edge_manifold()),
-              'vertex_manifold': bool(closed.is_vertex_manifold()),
-              'orientable': bool(closed.is_orientable())}
+    report = {
+        'source': str(a.mesh),
+        'voxel': voxel,
+        'grid': shape.tolist(),
+        'threshold': a.threshold,
+        'hull_voxels_pct': float(occupancy.mean() * 100),
+        'inside_voxels_pct': float((winding > threshold).mean() * 100),
+        'threshold_used': threshold,
+        'interior_winding': interior,
+        'orientation_flipped': bool(flipped),
+        'winding_at_centroid': interior,
+        'input_faces': len(faces),
+        'faces': len(closed.triangles),
+        'boundary_edges': len(np.asarray(closed.get_non_manifold_edges(allow_boundary_edges=False))),
+        'edge_manifold': bool(closed.is_edge_manifold()),
+        'vertex_manifold': bool(closed.is_vertex_manifold()),
+        'orientable': bool(closed.is_orientable()),
+    }
     print(json.dumps(report, indent=2))
     a.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
 
 
 def grid_points(low: np.ndarray, shape: np.ndarray, voxel: float, device: str) -> torch.Tensor:
-    axes = [torch.arange(int(n), device=device, dtype=torch.float32) * voxel + low[i]
-            for i, n in enumerate(shape)]
+    axes = [torch.arange(int(n), device=device, dtype=torch.float32) * voxel + low[i] for i, n in enumerate(shape)]
     mesh = torch.meshgrid(*axes, indexing='ij')
     return torch.stack(mesh, -1).reshape(-1, 3)
 
@@ -219,23 +231,47 @@ def main() -> None:
     p.add_argument('--trajectory', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--resolution', type=int, default=320, help='Voxels across the longest side')
-    p.add_argument('--pad', type=float, default=.08, help='Fraction of the extent added as free space')
-    p.add_argument('--signed-distance', action=argparse.BooleanOptionalAction, default=True,
-                   help='Use the signed distance to the mesh (zero set on the triangles) rather than the '
-                        'winding-number indicator, whose level set sits up to half a voxel off')
-    p.add_argument('--band', type=float, default=3.,
-                   help='Signed distance clamped to this many voxels, so far-field values cannot bias it')
-    p.add_argument('--require-interior', type=float, default=.5,
-                   help='Refuse to close when the measured interior winding is below this, where the '
-                        'method degrades into a blob; 0 disables the check')
-    p.add_argument('--threshold', type=float, default=.5,
-                   help='Winding number counted as inside; below 0.5 closes larger openings more boldly')
-    p.add_argument('--blur', type=float, default=.6, help='Smoothing of the indicator, in voxels')
+    p.add_argument('--pad', type=float, default=0.08, help='Fraction of the extent added as free space')
+    p.add_argument(
+        '--signed-distance',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Use the signed distance to the mesh (zero set on the triangles) rather than the '
+        'winding-number indicator, whose level set sits up to half a voxel off',
+    )
+    p.add_argument(
+        '--band',
+        type=float,
+        default=3.0,
+        help='Signed distance clamped to this many voxels, so far-field values cannot bias it',
+    )
+    p.add_argument(
+        '--require-interior',
+        type=float,
+        default=0.5,
+        help='Refuse to close when the measured interior winding is below this, where the '
+        'method degrades into a blob; 0 disables the check',
+    )
+    p.add_argument(
+        '--threshold',
+        type=float,
+        default=0.5,
+        help='Winding number counted as inside; below 0.5 closes larger openings more boldly',
+    )
+    p.add_argument('--blur', type=float, default=0.6, help='Smoothing of the indicator, in voxels')
     p.add_argument('--chunk', type=int, default=2_000_000, help='Winding-number query points per batch')
-    p.add_argument('--hull-clamp', action=argparse.BooleanOptionalAction, default=True,
-                   help='Keep the closure inside the silhouettes, so it cannot bulge through an opening')
-    p.add_argument('--clean', action=argparse.BooleanOptionalAction, default=True,
-                   help='Merge duplicate and degenerate triangles after marching cubes')
+    p.add_argument(
+        '--hull-clamp',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Keep the closure inside the silhouettes, so it cannot bulge through an opening',
+    )
+    p.add_argument(
+        '--clean',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Merge duplicate and degenerate triangles after marching cubes',
+    )
     p.add_argument('--device', default='cuda')
     a = p.parse_args()
     return close_by_winding(a)

@@ -7,8 +7,8 @@ estimates the cameras and lens itself (SuperPoint + LightGlue matching, COLMAP).
 (VGGT, Depth Anything 3, MoGe, π³), photometric fusion and our own GPU plane search. A planar Gaussian fit then refines
 that depth against every photo. An evidence anchor removes unsupported background, and a tiled TSDF meshes the result.
 It is an offline pipeline, not a live SLAM tracker. The method and every result are in the paper (`paper/main.tex`,
-supplement `paper/supplementary.tex`); `docs/PIPELINE.md` is the engineering reference and `docs/LOG.md` the dated record
-of every measurement.
+supplement `paper/supplementary.tex`). New to the code: [docs/OVERVIEW.md](docs/OVERVIEW.md) is a ten-minute tour;
+`docs/PIPELINE.md` is the engineering reference and `docs/LOG.md` the dated record of every measurement.
 
 **Any depth network can be added.** Each depth source enters only as a candidate, trusted per pixel by its own agreement
 across views and with the current fit, with no weight tuned per model. Adding π³, MoGe, Depth Anything 3 and VGGT to the

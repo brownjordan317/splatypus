@@ -39,7 +39,7 @@ without retuning; adding four changed no development score beyond noise. Decisio
 both camera protocols are reported side by side, and the strongest peer, PGSR, is re-run on the same machine under the
 same density-invariant metric. On the twelve DTU test scans our mean Chamfer is 0.436\,mm with calibrated cameras and
 0.699\,mm with cameras estimated from the images. On Tanks and Temples we exceed PGSR's F-score on Truck, Ignatius,
-Caterpillar and Meetingroom under both protocols, by 2.3 to 9.5 points, and trail it on Barn. We also show that DTU
+Caterpillar and Meetingroom under both protocols, by 2.3 to 9.5 points, tie on Church, and trail it on Barn. We also show that DTU
 Chamfer conflates scale error with shape error: after a scaled alignment our shape score agrees within 0.02\,mm between
 the two protocols on all twelve test scans, while Chamfer differs by 0.26\,mm on average.
 \end{abstract}
@@ -394,13 +394,16 @@ list.
 
 \textbf{Data split.} All design decisions were made on development scenes: DTU scans 24, 37 and 63 and Tanks and Temples
 Truck and Ignatius. Barn and Caterpillar were added to development during the project to diagnose an outdoor failure; they
-are therefore reported as development scenes. The test scenes, DTU's other twelve scans and Tanks and Temples Meetingroom
-and Courthouse, were never used for tuning and were run once with the final pipeline.
+are therefore reported as development scenes. The test scenes, DTU's other twelve scans and Tanks and Temples Meetingroom,
+Courthouse and Church, were never used for tuning and were run once with the final pipeline.
 
 \textbf{Camera protocols.} Every result is reported twice. \emph{Estimated}: the cameras our pipeline estimates from the
 images. \emph{Calibrated/reference}: on DTU the dataset's calibrated intrinsics and poses; on Tanks and Temples the
 benchmark's reference structure-from-motion poses, with the points re-triangulated. Published peers use the second
-protocol.
+protocol. Two reference trajectories contain misregistered segments, found from the trajectories alone: the poses jump
+126--156$\times$ their median step into and out of Courthouse frames 291--401 and 794--880 (18\% of its photos) and
+16--18$\times$ into and out of Church frames 388--399 and 427--458 (9\%), while the photos are consecutive. We report
+these scenes with all frames, as published peers were scored, and again with those frames left out for both methods.
 
 \textbf{Metrics.} DTU: the official Chamfer distance (mean of accuracy and completeness, observability mask, 20\,mm cap)
 from a Python port of the official evaluation; the mesh is aligned by a similarity fitted to the camera centres. Our port
@@ -592,10 +595,15 @@ Ignatius    & dev  & \textbf{84.77} & 82.44 & \textbf{84.28} & 79.26 \\
 Caterpillar & dev  & \textbf{56.36} & 46.91 & \textbf{54.19} & 45.76 \\
 Barn        & dev  & 50.20 & \textbf{53.14}$^\ast$ & 60.92 & \textbf{66.01}$^\ast$ \\
 Meetingroom & test & \textbf{38.91} & 33.00 & \textbf{36.73} & 33.84 \\
-Courthouse  & test & \textbf{42.28} & 28.57 & \todo{--} & 25.14 \\
+Courthouse  & test & \textbf{42.28} & 28.57 & \textbf{27.44} & 25.14 \\
+Church      & test & \textbf{43.94} & 42.96 & \textbf{44.61} & 41.80 \\
+\midrule
+Courthouse$^\dagger$ & test & & & \textbf{39.26} & 25.55 \\
+Church$^\dagger$     & test & & & 44.47 & \textbf{45.05} \\
 \bottomrule
 \end{tabular}\\[1pt]
-{\footnotesize $^\ast$Mean of three trainings (spread 0.2).}
+{\footnotesize $^\ast$Mean of three trainings (spread 0.2). $^\dagger$Misregistered reference poses left out for both
+methods (Sec.~\ref{sec:protocol}): 908 of 1{,}106 and 463 of 507 photos.}
 \end{table}
 
 \begin{figure}[t]
@@ -622,11 +630,20 @@ scores F 14--36 on these scenes; the Gaussian fit scores 48--85.
 
 Table~\ref{tab:tnt} compares our final pipeline with PGSR re-run on the same cameras. With estimated cameras we exceed PGSR
 on Truck (+3.9), Ignatius (+2.3), Caterpillar (+9.5) and the test scenes Meetingroom (+5.9) and Courthouse (+13.7); with the reference cameras by
-+3.4, +5.0, +8.4 and +2.9. Each margin exceeds the run-to-run noise we measured on that scene (up to 2.4 F on Truck,
-0.7 on Ignatius); the test scenes were run once. PGSR is better on Barn, by 2.9 and 5.1
++3.4, +5.0, +8.4, +2.9 and +2.3 (Courthouse with all frames). Each development margin exceeds the run-to-run noise we
+measured on that scene (up to 2.4 F on Truck, 0.7 on Ignatius); the test scenes were run once, and Courthouse's 2.3 with
+reference cameras is within the largest of those spreads. PGSR is better on Barn, by 2.9 and 5.1
 points. The gains are mostly precision: with our cameras, precision is 69.1 against 59.3\% on Truck, 46.9 against 35.3\% on
 Caterpillar, 62.1 against 35.4\% on Meetingroom and 42.8 against 22.6\% on Courthouse, at recall within 3 points of PGSR's (Fig.~\ref{fig:errors}); on Barn our recall is 7 points
-lower. \todo{Courthouse, our pipeline with reference cameras: running.}
+lower. Church is a tie with either camera set (+1.0 with ours, $-$0.6 with the reference cameras once the misregistered
+poses are left out), with the same split: precision 64.7 against 47.1\% with our cameras, recall 33.3 against 39.5\%.
+Leaving out the misregistered poses raises PGSR's Church score by 3.3 and leaves ours unchanged (44.6 and 44.5). On
+Courthouse it is the reverse: ours rises from 27.4 to 39.3 (recall 22.9 to 36.0), close to its 42.3 with our own cameras,
+while PGSR barely moves (25.1 to 25.6), so with correct reference poses we lead by 13.7, as with estimated cameras.
+
+Against the published uniform-sampling scores~\cite{gomez2026blobs}, which were computed with all reference frames, our
+re-run reproduces PGSR within 2 points on all six scenes they share with us, and our reference-camera mean over those six
+is 55.0, against 52 for PGSR and 48 for Gaussian Wrapping, the best two published.
 
 PGSR's camera protocol matters less to it than one might expect: on Truck and Meetingroom it scores slightly higher with
 reference cameras, on Ignatius and Caterpillar slightly higher with ours, and only on Barn does the reference solution help
@@ -722,7 +739,10 @@ Both arise late in training; stopping on held-out photo error or cross-view agre
 Truck.
 
 \textbf{Scale of scenes.} Courthouse (1{,}106 photos) is near our memory limit: its mesh reaches 331 million faces, and
-denoising it runs on the CPU within 46\,GB without headroom. Larger captures will need meshing in sections.
+denoising it runs on the CPU within 46\,GB without headroom. The density is set by the photos, not by what is measured:
+each region's voxel is one full-resolution pixel's footprint, millimetres near a camera, against Courthouse's 2.5\,cm
+threshold, and meshing and simplifying take 1.3--4 hours on the largest scenes. Sizing voxels by the depth's own measured
+uncertainty instead, and meshing in sections, are future work.
 
 \textbf{A better network helps where the fit is weakest, and only partly.} Adding networks is safe
 (Section~\ref{sec:ablation}) because the closeness gate lets no candidate pull far from the current fit. To test whether a
@@ -736,7 +756,7 @@ half the fit's. A source no better than ours, the laser with 1\% depth error (wi
 the plane search's 15--33\%), neither helps nor hurts: Truck 65.98, Ignatius 85.00, Caterpillar 56.59, Barn 50.84. A pull
 whose strength follows each source's measured reliability is the next step.
 
-\textbf{Test set size.} Two Tanks and Temples test scenes and twelve DTU scans are a small sample; we report every one.
+\textbf{Test set size.} Three Tanks and Temples test scenes and twelve DTU scans are a small sample; we report every one.
 
 %=====================================================================================================================
 \FloatBarrier

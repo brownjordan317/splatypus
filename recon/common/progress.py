@@ -5,6 +5,7 @@ When stderr is a log file (benchmark runs) or NO_PROGRESS=1 is set, both fall
 back to one plain line when a step starts and one when it ends, so logs stay
 readable. Everything goes to stderr; stdout stays free for results.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -29,8 +30,7 @@ class _LogBar:
 
     def __init__(self, iterable, desc: str, total, unit: str):
         self.iterable, self.desc, self.unit = iterable, desc, unit
-        self.total = total if total is not None else (
-            len(iterable) if hasattr(iterable, '__len__') else None)
+        self.total = total if total is not None else (len(iterable) if hasattr(iterable, '__len__') else None)
         self.n, self.postfix, self.start = 0, {}, time.monotonic()
         _log(f'{desc}: started' + (f' ({self.total} {unit})' if self.total else ''))
 
@@ -62,12 +62,10 @@ class _LogBar:
         self.close()
 
 
-def bar(iterable: Iterable | None = None, desc: str = '', total: int | None = None,
-        unit: str = 'it'):
+def bar(iterable: Iterable | None = None, desc: str = '', total: int | None = None, unit: str = 'it'):
     """A tqdm progress bar, or a two-line log summary when not on a terminal."""
     if interactive():
-        return tqdm(iterable, desc=desc, total=total, unit=unit, dynamic_ncols=True,
-                    file=sys.stderr)
+        return tqdm(iterable, desc=desc, total=total, unit=unit, dynamic_ncols=True, file=sys.stderr)
     return _LogBar(iterable if iterable is not None else (), desc, total, unit)
 
 
@@ -77,6 +75,7 @@ def spinner(text: str):
     start = time.monotonic()
     if interactive():
         from halo import Halo
+
         spin = Halo(text=text, spinner='dots', stream=sys.stderr)
         spin.start()
         try:
@@ -98,10 +97,10 @@ def spinner(text: str):
 def done(message: str) -> None:
     """One summary line when a stage finishes; full details are in its JSON report."""
     from rich.console import Console
+
     Console(stderr=True, highlight=False).print(f'[green]✓[/green] {message}')
 
 
 def heading(text: str, detail: str = '') -> None:
     """A stage label matching the Makefile's '▶ <stage>' lines."""
-    print(f'\033[1;36m▶ {text}\033[0m' + (f'  {detail}' if detail else ''),
-          file=sys.stderr, flush=True)
+    print(f'\033[1;36m▶ {text}\033[0m' + (f'  {detail}' if detail else ''), file=sys.stderr, flush=True)

@@ -32,6 +32,7 @@ in COLMAP's `scripts/python/read_write_dense.py` (BSD-3-Clause).
 Output: <frame>_grounded.npy (0 = no depth); when seeded, <frame>_confirmed.npy
 (pixels the geometric pass kept) and hybrid_depth.json, otherwise candidate.json.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -77,40 +78,49 @@ def depth_normals(depth: np.ndarray, K: np.ndarray) -> np.ndarray:
     normals = np.cross(du, dv)
     normals /= np.linalg.norm(normals, axis=-1, keepdims=True) + 1e-12
     normals = np.where((normals * points).sum(-1, keepdims=True) > 0, -normals, normals)
-    normals[(depth <= 0) | (np.linalg.norm(normals, axis=-1) < .5)] = (0, 0, -1)
+    normals[(depth <= 0) | (np.linalg.norm(normals, axis=-1) < 0.5)] = (0, 0, -1)
     return normals
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('sequence', type=Path, help='Prepared sequence (frames/)')
-    p.add_argument('--colmap-model', type=Path, required=True, help='Registered model (sparse_txt)')
-    p.add_argument('--output-dir', type=Path, required=True)
-    p.add_argument('--seed-dir', type=Path, help='Depth (<frame>_grounded.npy) to start from; runs only the '
-                                                 'geometric pass and keeps the seed where it finds nothing')
-    p.add_argument('--workspace', type=Path, help='Undistorted images and raw maps (default: a temporary '
-                                                  'folder in OUTPUT, removed afterwards)')
-    p.add_argument('--images', type=Path,
-                   help='Original photos (numbered files) to run on instead of the working frames')
-    p.add_argument('--sources', type=int, default=8, help='Source views per frame (COLMAP picks them)')
-    p.add_argument('--iterations', type=int, help='PatchMatch iterations (default 1 seeded, 5 plain)')
-    p.add_argument('--window-step', type=int, default=2)
-    p.add_argument('--window-radius', type=int, default=5, help='Matching window radius in input pixels')
-    a = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sequence', type=Path, help='Prepared sequence (frames/)')
+    parser.add_argument('--colmap-model', type=Path, required=True, help='Registered model (sparse_txt)')
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument(
+        '--seed-dir',
+        type=Path,
+        help='Depth (<frame>_grounded.npy) to start from; runs only the '
+        'geometric pass and keeps the seed where it finds nothing',
+    )
+    parser.add_argument(
+        '--workspace',
+        type=Path,
+        help='Undistorted images and raw maps (default: a temporary folder in OUTPUT, removed afterwards)',
+    )
+    parser.add_argument(
+        '--images', type=Path, help='Original photos (numbered files) to run on instead of the working frames'
+    )
+    parser.add_argument('--sources', type=int, default=8, help='Source views per frame (COLMAP picks them)')
+    parser.add_argument('--iterations', type=int, help='PatchMatch iterations (default 1 seeded, 5 plain)')
+    parser.add_argument('--window-step', type=int, default=2)
+    parser.add_argument('--window-radius', type=int, default=5, help='Matching window radius in input pixels')
+    args = parser.parse_args()
     import pycolmap
+
     if not pycolmap.has_cuda:
-        p.error('This pycolmap has no CUDA; run with the pycolmap-cuda12 environment (make setup-patchmatch)')
-    seeded = a.seed_dir is not None
-    iterations = a.iterations or (1 if seeded else 5)
-    workspace = a.workspace or a.output_dir / 'workspace'
+        parser.error('This pycolmap has no CUDA; run with the pycolmap-cuda12 environment (make setup-patchmatch)')
+    seeded = args.seed_dir is not None
+    iterations = args.iterations or (1 if seeded else 5)
+    workspace = args.workspace or args.output_dir / 'workspace'
     shutil.rmtree(workspace, ignore_errors=True)
     (workspace / 'sparse').mkdir(parents=True)
-    model = pycolmap.Reconstruction(str(a.colmap_model))
-    stems = {image.name: image.name.split('.')[0] for image in model.images.values()}   # frame numbers
+    model = pycolmap.Reconstruction(str(args.colmap_model))
+    stems = {image.name: image.name.split('.')[0] for image in model.images.values()}  # frame numbers
     working = {camera_id: (camera.width, camera.height) for camera_id, camera in model.cameras.items()}
-    image_dir = a.sequence / 'frames'
-    if a.images is not None:
-        files = {int(path.stem): path for path in a.images.iterdir() if path.stem.isdigit()}
+    image_dir = args.sequence / 'frames'
+    if args.images is not None:
+        files = {int(path.stem): path for path in args.images.iterdir() if path.stem.isdigit()}
         height, width = cv2.imread(str(next(iter(files.values())))).shape[:2]
         for camera in model.cameras.values():
             camera.rescale(width, height)
@@ -118,20 +128,20 @@ def main() -> None:
             name = files[int(stems[image.name])].name
             stems[name] = stems.pop(image.name)
             image.name = name
-        image_dir = a.images
+        image_dir = args.images
     model.write(str(workspace / 'sparse'))
     started = time.time()
     dense = workspace / 'dense'
     pycolmap.undistort_images(str(dense), str(workspace / 'sparse'), str(image_dir))
     config = dense / 'stereo/patch-match.cfg'
-    config.write_text(re.sub(r'__auto__, \d+', f'__auto__, {a.sources}', config.read_text()))
+    config.write_text(re.sub(r'__auto__, \d+', f'__auto__, {args.sources}', config.read_text()))
     seeds = {}
     if seeded:
         # SIMPLE_PINHOLE cameras: undistortion leaves frames and intrinsics unchanged.
         for image in model.images.values():
-            seed = a.seed_dir / f'{stems[image.name]}_grounded.npy'
+            seed = args.seed_dir / f'{stems[image.name]}_grounded.npy'
             if not seed.is_file():
-                continue   # an earlier stage rejected this frame; COLMAP runs its photometric pass instead
+                continue  # an earlier stage rejected this frame; COLMAP runs its photometric pass instead
             depth = np.load(seed).astype(np.float32)
             depth = np.where(np.isfinite(depth) & (depth > 0), depth, 0)
             seeds[image.name] = depth
@@ -144,15 +154,15 @@ def main() -> None:
     options = pycolmap.PatchMatchOptions()
     options.geom_consistency = True
     options.num_iterations = iterations
-    options.window_step = a.window_step
-    options.window_radius = a.window_radius
+    options.window_step = args.window_step
+    options.window_radius = args.window_radius
     pycolmap.patch_match_stereo(str(dense), options=options)
     seconds = time.time() - started
-    a.output_dir.mkdir(parents=True, exist_ok=True)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     coverage = []
     by_name = {image.name: image.camera_id for image in model.images.values()}
     for path in sorted((dense / 'stereo/depth_maps').glob('*.geometric.bin')):
-        name = path.name[:-len('.geometric.bin')]
+        name = path.name[: -len('.geometric.bin')]
         depth = read_array(path)
         depth = np.where(np.isfinite(depth) & (depth > 0), depth, 0).astype(np.float32)
         size = working[by_name[name]]
@@ -161,23 +171,34 @@ def main() -> None:
             valid = (depth > 0).astype(np.float32)
             total = cv2.resize(depth, size, interpolation=cv2.INTER_AREA)
             share = cv2.resize(valid, size, interpolation=cv2.INTER_AREA)
-            depth = np.where(share > .5, total / np.maximum(share, 1e-6), 0).astype(np.float32)
+            depth = np.where(share > 0.5, total / np.maximum(share, 1e-6), 0).astype(np.float32)
         coverage.append(float((depth > 0).mean()))
         stem = stems[name]
         if seeded and name in seeds:
             # Which pixels the geometric pass confirmed (the rest keep the seed); a fusion confidence.
-            np.save(a.output_dir / f'{stem}_confirmed.npy', depth > 0)
+            np.save(args.output_dir / f'{stem}_confirmed.npy', depth > 0)
             depth = np.where(depth > 0, depth, seeds[name])
-        np.save(a.output_dir / f'{stem}_grounded.npy', depth)
-    if a.workspace is None:
+        np.save(args.output_dir / f'{stem}_grounded.npy', depth)
+    if args.workspace is None:
         shutil.rmtree(workspace)
-    summary = {'model': f'COLMAP PatchMatch stereo (pycolmap {pycolmap.__version__})',
-               'seed': str(a.seed_dir) if seeded else None, 'frames': len(coverage), 'sources': a.sources,
-               'iterations': iterations, 'window_step': a.window_step, 'window_radius': a.window_radius, 'seconds': seconds,
-               'images': str(a.images) if a.images else 'working frames',
-               'median_coverage': float(np.median(coverage))}
-    (a.output_dir / ('hybrid_depth.json' if seeded else 'candidate.json')).write_text(json.dumps(summary, indent=2) + '\n')
-    print(f"PatchMatch depth: {len(coverage)} frames in {seconds:.0f} s, median coverage {summary['median_coverage']:.0%}")
+    summary = {
+        'model': f'COLMAP PatchMatch stereo (pycolmap {pycolmap.__version__})',
+        'seed': str(args.seed_dir) if seeded else None,
+        'frames': len(coverage),
+        'sources': args.sources,
+        'iterations': iterations,
+        'window_step': args.window_step,
+        'window_radius': args.window_radius,
+        'seconds': seconds,
+        'images': str(args.images) if args.images else 'working frames',
+        'median_coverage': float(np.median(coverage)),
+    }
+    (args.output_dir / ('hybrid_depth.json' if seeded else 'candidate.json')).write_text(
+        json.dumps(summary, indent=2) + '\n'
+    )
+    print(
+        f"PatchMatch depth: {len(coverage)} frames in {seconds:.0f} s, median coverage {summary['median_coverage']:.0%}"
+    )
 
 
 if __name__ == '__main__':

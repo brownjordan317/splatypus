@@ -18,6 +18,7 @@ ByteDance), which follow VGGT's CO3D evaluation (Wang et al., CVPR 2025) and Pos
 (Wang et al., ICCV 2023). Frames missing from the reconstruction are skipped, so
 check `pairs` against the full count when comparing methods that drop frames.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -46,7 +47,7 @@ def load(trajectory: Path, pose_dir: Path) -> tuple[list[np.ndarray], list[np.nd
             reference = pose_dir / f"{int(row['frame']):06d}.txt"
             if not reference.is_file():
                 continue
-            pose = np.loadtxt(reference)                                   # camera-to-world
+            pose = np.loadtxt(reference)  # camera-to-world
             rotation = Rotation.from_quat([float(row[key]) for key in ('qx', 'qy', 'qz', 'qw')]).as_matrix()
             center = np.array([float(row[key]) for key in ('tx', 'ty', 'tz')])
             estimates.append(world_to_camera(rotation, center))
@@ -79,25 +80,28 @@ def evaluate(trajectory: Path, pose_dir: Path) -> dict:
     if len(estimates) < 2:
         raise ValueError('Need at least two matched frames')
     rotation_errors, translation_errors = pair_errors(estimates, references)
-    return {'frames': len(estimates), 'pairs': len(rotation_errors),
-            'rra_15': float(np.mean(rotation_errors < 15) * 100),
-            'rta_15': float(np.mean(translation_errors < 15) * 100),
-            **{f'auc_{limit}': auc(rotation_errors, translation_errors, limit) * 100 for limit in (1, 3, 5, 15, 30)},
-            'median_rotation_error_deg': float(np.median(rotation_errors)),
-            'median_translation_error_deg': float(np.median(translation_errors))}
+    return {
+        'frames': len(estimates),
+        'pairs': len(rotation_errors),
+        'rra_15': float(np.mean(rotation_errors < 15) * 100),
+        'rta_15': float(np.mean(translation_errors < 15) * 100),
+        **{f'auc_{limit}': auc(rotation_errors, translation_errors, limit) * 100 for limit in (1, 3, 5, 15, 30)},
+        'median_rotation_error_deg': float(np.median(rotation_errors)),
+        'median_translation_error_deg': float(np.median(translation_errors)),
+    }
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('trajectory', type=Path)
-    p.add_argument('pose_dir', type=Path)
-    p.add_argument('--output', type=Path)
-    a = p.parse_args()
-    report = evaluate(a.trajectory, a.pose_dir)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('trajectory', type=Path)
+    parser.add_argument('pose_dir', type=Path)
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    report = evaluate(args.trajectory, args.pose_dir)
     text = json.dumps(report, indent=2) + '\n'
-    if a.output:
-        a.output.parent.mkdir(parents=True, exist_ok=True)
-        a.output.write_text(text)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(text)
     print(text, end='')
 
 

@@ -5,6 +5,7 @@ Dataset: Li et al., "MobileBrick: Building LEGO for 3D Reconstruction on Mobile
 Devices", CVPR 2023 (https://code.active.vision/MobileBrick/); use is subject
 to the dataset's own terms.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -38,12 +39,11 @@ def fetch_scene(name: str, entries: list, destination: Path) -> dict:
         if current > expected:
             span.unlink()
             current = 0
-        response = requests.get(URL, headers={'Range': f'bytes={start+current}-{end}'},
-                                timeout=120, stream=True)
+        response = requests.get(URL, headers={'Range': f'bytes={start + current}-{end}'}, timeout=120, stream=True)
         try:
             response.raise_for_status()
             content_range = response.headers.get('Content-Range', '')
-            if response.status_code != 206 or not content_range.startswith(f'bytes {start+current}-{end}/'):
+            if response.status_code != 206 or not content_range.startswith(f'bytes {start + current}-{end}/'):
                 raise IOError(f'Unexpected HTTP range response: {content_range}')
             with span.open('ab') as stream:
                 for chunk in response.iter_content(chunk_size=1024 * 1024):
@@ -68,7 +68,7 @@ def fetch_scene(name: str, entries: list, destination: Path) -> dict:
             stream.seek(item.header_offset - start)
             header = stream.read(LOCAL_HEADER.size)
             values = LOCAL_HEADER.unpack(header)
-            if values[0] != 0x04034b50:
+            if values[0] != 0x04034B50:
                 raise ValueError(f'Invalid ZIP local header: {item.filename}')
             name_length, extra_length = values[-2:]
             stream.seek(name_length + extra_length, 1)
@@ -89,17 +89,19 @@ def fetch_scene(name: str, entries: list, destination: Path) -> dict:
             temporary.replace(target)
             extracted += 1
     span.unlink()
-    return {'scene': name, 'files': len(entries), 'extracted': extracted,
-            'download_mb': round(expected / 1e6, 1)}
+    return {'scene': name, 'files': len(entries), 'extracted': extracted, 'download_mb': round(expected / 1e6, 1)}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path,
-                        default=Path('runs/real/mobilebrick_dataset'))
+    parser.add_argument('--output', type=Path, default=Path('runs/real/mobilebrick_dataset'))
     parser.add_argument('--workers', type=int, default=4)
-    parser.add_argument('--split', choices=('test', 'train'), default='test',
-                        help='test: the 18 benchmark scenes; train: the 135 training scenes (11.4 GB)')
+    parser.add_argument(
+        '--split',
+        choices=('test', 'train'),
+        default='test',
+        help='test: the 18 benchmark scenes; train: the 135 training scenes (11.4 GB)',
+    )
     args = parser.parse_args()
     with RemoteZip(URL) as archive:
         groups = defaultdict(list)
@@ -108,10 +110,10 @@ def main() -> None:
             if len(parts) >= 3 and parts[0] == args.split:
                 groups[parts[1]].append(item)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = {pool.submit(fetch_scene, name, entries, args.output): name
-                   for name, entries in groups.items()}
-        for future in bar(as_completed(futures), total=len(futures),
-                          desc='Downloading MobileBrick scenes', unit='scene'):
+        futures = {pool.submit(fetch_scene, name, entries, args.output): name for name, entries in groups.items()}
+        for future in bar(
+            as_completed(futures), total=len(futures), desc='Downloading MobileBrick scenes', unit='scene'
+        ):
             future.result()
     done(f'Downloaded {len(groups)} MobileBrick {args.split} scenes to {args.output}')
 

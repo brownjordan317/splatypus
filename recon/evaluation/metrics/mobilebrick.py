@@ -21,6 +21,7 @@ the visibility lookup is done in NumPy instead of torch grid_sample, and samplin
 is seeded. `scaled_*` repeats the score after our scaled ICP (as for the shape
 metrics), so RGB-only scale error is reported apart from surface quality.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -34,7 +35,7 @@ from scipy.spatial import cKDTree
 from recon.evaluation.metrics.mesh import refine_alignment, similarity
 
 SAMPLES = 100000
-THRESHOLDS = (.0025, .005)
+THRESHOLDS = (0.0025, 0.005)
 
 
 def visible(vertices: np.ndarray, volume: dict) -> np.ndarray:
@@ -55,10 +56,9 @@ def scores(predicted: np.ndarray, reference: np.ndarray) -> dict:
     for threshold in THRESHOLDS:
         precision = float(np.mean(to_reference < threshold))
         recall = float(np.mean(to_predicted < threshold))
-        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
         tag = f'{threshold * 1000:g}mm'
-        report.update({f'precision_{tag}': precision * 100, f'recall_{tag}': recall * 100,
-                       f'f1_{tag}': f1 * 100})
+        report.update({f'precision_{tag}': precision * 100, f'recall_{tag}': recall * 100, f'f1_{tag}': f1 * 100})
     return report
 
 
@@ -68,11 +68,15 @@ def official(mesh: o3d.geometry.TriangleMesh, scene: Path, seed: int = 0) -> dic
     reference_mesh = o3d.io.read_triangle_mesh(str(scene / 'mesh/gt_mesh.ply'))
     reference = np.asarray(reference_mesh.sample_points_poisson_disk(SAMPLES).points)
     icp = o3d.pipelines.registration.registration_icp(
-        o3d.geometry.PointCloud(reference_mesh.vertices), o3d.geometry.PointCloud(mesh.vertices), .02,
-        np.eye(4), o3d.pipelines.registration.TransformationEstimationPointToPoint(),
-        o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=10))
+        o3d.geometry.PointCloud(reference_mesh.vertices),
+        o3d.geometry.PointCloud(mesh.vertices),
+        0.02,
+        np.eye(4),
+        o3d.pipelines.registration.TransformationEstimationPointToPoint(),
+        o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=10),
+    )
     mesh = o3d.geometry.TriangleMesh(mesh)
-    if icp.fitness > .99:
+    if icp.fitness > 0.99:
         mesh.transform(np.linalg.inv(icp.transformation))
     volume = np.load(scene / 'visibility_mask.npy', allow_pickle=True).item()
     mesh.remove_vertices_by_mask(~visible(np.asarray(mesh.vertices), volume))
@@ -86,25 +90,27 @@ def official(mesh: o3d.geometry.TriangleMesh, scene: Path, seed: int = 0) -> dic
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mesh', type=Path)
-    p.add_argument('--scene', type=Path, required=True, help='MobileBrick scene with mesh/, pose/, visibility_mask.npy')
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--output', type=Path, required=True)
-    a = p.parse_args()
-    center, target, rotation, scale, _ = similarity(a.trajectory, a.scene / 'pose')
-    mesh = o3d.io.read_triangle_mesh(str(a.mesh))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('mesh', type=Path)
+    parser.add_argument(
+        '--scene', type=Path, required=True, help='MobileBrick scene with mesh/, pose/, visibility_mask.npy'
+    )
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    center, target, rotation, scale, _ = similarity(args.trajectory, args.scene / 'pose')
+    mesh = o3d.io.read_triangle_mesh(str(args.mesh))
     if not len(mesh.triangles):
-        p.error(f'Empty mesh: {a.mesh}')
+        parser.error(f'Empty mesh: {args.mesh}')
     vertices = (np.asarray(mesh.vertices) - center) @ rotation * scale + target
     mesh.vertices = o3d.utility.Vector3dVector(vertices)
-    report = official(mesh, a.scene)
-    reference = np.asarray(o3d.io.read_triangle_mesh(str(a.scene / 'mesh/gt_mesh.ply')).vertices)
-    shaped, _ = refine_alignment(vertices, reference, (.01, .003))
+    report = official(mesh, args.scene)
+    reference = np.asarray(o3d.io.read_triangle_mesh(str(args.scene / 'mesh/gt_mesh.ply')).vertices)
+    shaped, _ = refine_alignment(vertices, reference, (0.01, 0.003))
     mesh.vertices = o3d.utility.Vector3dVector(shaped)
-    report.update({f'scaled_{key}': value for key, value in official(mesh, a.scene).items()})
-    a.output.parent.mkdir(parents=True, exist_ok=True)
-    a.output.write_text(json.dumps(report, indent=2) + '\n')
+    report.update({f'scaled_{key}': value for key, value in official(mesh, args.scene).items()})
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
 
 

@@ -19,6 +19,7 @@ original calls Open3D's removed `o3d.registration` API; the steps are unchanged:
 tau is the benchmark's per-scene threshold (metres). Frames are matched by order:
 frame i of our run is image i of the scene's image set, as in the reference log.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -31,8 +32,15 @@ import open3d as o3d
 
 from recon.common.trajectory import load_poses
 
-TAU = {'Barn': .01, 'Caterpillar': .005, 'Church': .025, 'Courthouse': .025,
-       'Ignatius': .003, 'Meetingroom': .01, 'Truck': .005}
+TAU = {
+    'Barn': 0.01,
+    'Caterpillar': 0.005,
+    'Church': 0.025,
+    'Courthouse': 0.025,
+    'Ignatius': 0.003,
+    'Meetingroom': 0.01,
+    'Truck': 0.005,
+}
 MAX_POINTS = 4e6
 registration = o3d.pipelines.registration
 
@@ -53,7 +61,7 @@ def points_of(cloud_or_mesh: Path) -> o3d.geometry.PointCloud:
     return o3d.io.read_point_cloud(str(cloud_or_mesh))
 
 
-def crop_and_downsample(cloud, volume, method: str, voxel: float = .01, transform=np.eye(4)):
+def crop_and_downsample(cloud, volume, method: str, voxel: float = 0.01, transform=np.eye(4)):
     cloud = copy.deepcopy(cloud)
     cloud.transform(transform)
     cloud = volume.crop_point_cloud(cloud)
@@ -68,8 +76,13 @@ def refine(source, target, initial, volume, method: str, voxel: float, threshold
     s = crop_and_downsample(source, volume, method, voxel, initial)
     t = crop_and_downsample(target, volume, method, voxel)
     result = registration.registration_icp(
-        s, t, threshold, np.eye(4), registration.TransformationEstimationPointToPoint(True),
-        registration.ICPConvergenceCriteria(1e-6, 1e-6, iterations))
+        s,
+        t,
+        threshold,
+        np.eye(4),
+        registration.TransformationEstimationPointToPoint(True),
+        registration.ICPConvergenceCriteria(1e-6, 1e-6, iterations),
+    )
     return result.transformation @ initial
 
 
@@ -83,8 +96,14 @@ def trajectory_alignment(ours: dict[int, np.ndarray], reference: list[np.ndarray
     # F-score varies by about 0.002 between runs of the same mesh (2026-11-12); a fixed seed makes scoring reproducible
     o3d.utility.random.seed(0)
     result = registration.registration_ransac_based_on_correspondence(
-        source, target, pairs, .2, registration.TransformationEstimationPointToPoint(True), 6,
-        criteria=registration.RANSACConvergenceCriteria(100000, .999))
+        source,
+        target,
+        pairs,
+        0.2,
+        registration.TransformationEstimationPointToPoint(True),
+        6,
+        criteria=registration.RANSACConvergenceCriteria(100000, 0.999),
+    )
     return result.transformation, len(frames)
 
 
@@ -127,41 +146,59 @@ def evaluate(mesh: Path, trajectory: Path, scene_dir: Path, scene: str) -> dict:
     t = volume.crop_point_cloud(copy.deepcopy(target)).voxel_down_sample(tau / 2)
     to_target = np.asarray(s.compute_point_cloud_distance(t))
     to_source = np.asarray(t.compute_point_cloud_distance(s))
-    precision = float(np.mean(to_target < tau)) if len(to_target) else 0.
-    recall = float(np.mean(to_source < tau)) if len(to_source) else 0.
-    fscore = 2 * precision * recall / (precision + recall) if precision + recall else 0.
-    return {'scene': scene, 'tau_m': tau, 'precision': precision * 100, 'recall': recall * 100,
-            'fscore': fscore * 100, 'matched_frames': matched, 'reference_frames': len(reference),
-            'transform': transform.tolist()}
+    precision = float(np.mean(to_target < tau)) if len(to_target) else 0.0
+    recall = float(np.mean(to_source < tau)) if len(to_source) else 0.0
+    fscore = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return {
+        'scene': scene,
+        'tau_m': tau,
+        'precision': precision * 100,
+        'recall': recall * 100,
+        'fscore': fscore * 100,
+        'matched_frames': matched,
+        'reference_frames': len(reference),
+        'transform': transform.tolist(),
+    }
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mesh', type=Path, nargs='?', help='Omit with --print-bounds')
-    p.add_argument('--print-scale', action='store_true',
-                   help='Metres per map unit from the trajectory alignment, to set a voxel from the scene tau')
-    p.add_argument('--print-bounds', action='store_true',
-                   help="The crop volume as a box in our map frame, for recon.surface.tsdf --bounds")
-    p.add_argument('--trajectory', type=Path, required=True)
-    p.add_argument('--scene-dir', type=Path, required=True, help='Folder with <scene>.ply, .json, _trans.txt, _COLMAP_SfM.log')
-    p.add_argument('--scene', choices=TAU, help='Default: the scene folder name')
-    p.add_argument('--output', type=Path, help='Required without --print-bounds')
-    a = p.parse_args()
-    scene = a.scene or a.scene_dir.name
-    if a.print_scale:
-        ours = {frame: center for frame, (_, center) in load_poses(a.trajectory).items()}
-        transform, _ = trajectory_alignment(ours, read_log(a.scene_dir / f'{scene}_COLMAP_SfM.log'),
-                                            np.loadtxt(a.scene_dir / f'{scene}_trans.txt'))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('mesh', type=Path, nargs='?', help='Omit with --print-bounds')
+    parser.add_argument(
+        '--print-scale',
+        action='store_true',
+        help='Metres per map unit from the trajectory alignment, to set a voxel from the scene tau',
+    )
+    parser.add_argument(
+        '--print-bounds',
+        action='store_true',
+        help="The crop volume as a box in our map frame, for recon.surface.tsdf --bounds",
+    )
+    parser.add_argument('--trajectory', type=Path, required=True)
+    parser.add_argument(
+        '--scene-dir', type=Path, required=True, help='Folder with <scene>.ply, .json, _trans.txt, _COLMAP_SfM.log'
+    )
+    parser.add_argument('--scene', choices=TAU, help='Default: the scene folder name')
+    parser.add_argument('--output', type=Path, help='Required without --print-bounds')
+    args = parser.parse_args()
+    scene = args.scene or args.scene_dir.name
+    if args.print_scale:
+        ours = {frame: center for frame, (_, center) in load_poses(args.trajectory).items()}
+        transform, _ = trajectory_alignment(
+            ours,
+            read_log(args.scene_dir / f'{scene}_COLMAP_SfM.log'),
+            np.loadtxt(args.scene_dir / f'{scene}_trans.txt'),
+        )
         print(f'{float(np.linalg.norm(transform[:3, :3], axis=1).mean()):.6f} {TAU[scene]:.6f}')
         return
-    if a.print_bounds:
-        print(' '.join(f'{value:.6f}' for value in crop_bounds(a.trajectory, a.scene_dir, scene).ravel()))
+    if args.print_bounds:
+        print(' '.join(f'{value:.6f}' for value in crop_bounds(args.trajectory, args.scene_dir, scene).ravel()))
         return
-    if a.mesh is None or a.output is None:
-        p.error('a mesh and --output are required without --print-bounds')
-    report = evaluate(a.mesh, a.trajectory, a.scene_dir, a.scene or a.scene_dir.name)
-    a.output.parent.mkdir(parents=True, exist_ok=True)
-    a.output.write_text(json.dumps(report, indent=2) + '\n')
+    if args.mesh is None or args.output is None:
+        parser.error('a mesh and --output are required without --print-bounds')
+    report = evaluate(args.mesh, args.trajectory, args.scene_dir, args.scene or args.scene_dir.name)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({k: v for k, v in report.items() if k != 'transform'}, indent=2))
 
 

@@ -12,6 +12,7 @@ loses recall (docs/LOG.md, 2026-11-15).
 
     python3 -m recon.surface.preview MESH.ply [--faces 5000000] [--output MESH_preview.ply]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -19,9 +20,24 @@ from pathlib import Path
 
 import numpy as np
 
-PLY_TYPES = {'float': 'f4', 'float32': 'f4', 'double': 'f8', 'float64': 'f8', 'uchar': 'u1', 'uint8': 'u1',
-             'char': 'i1', 'int8': 'i1', 'short': 'i2', 'int16': 'i2', 'ushort': 'u2', 'uint16': 'u2',
-             'int': 'i4', 'int32': 'i4', 'uint': 'u4', 'uint32': 'u4'}
+PLY_TYPES = {
+    'float': 'f4',
+    'float32': 'f4',
+    'double': 'f8',
+    'float64': 'f8',
+    'uchar': 'u1',
+    'uint8': 'u1',
+    'char': 'i1',
+    'int8': 'i1',
+    'short': 'i2',
+    'int16': 'i2',
+    'ushort': 'u2',
+    'uint16': 'u2',
+    'int': 'i4',
+    'int32': 'i4',
+    'uint': 'u4',
+    'uint32': 'u4',
+}
 
 
 def read_ply(path: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -59,12 +75,12 @@ def cluster(xyz: np.ndarray, triangles: np.ndarray, voxel: float, chunk: int = 2
     low = np.array([xyz[:, k].min() for k in range(3)], np.float64)
     cells = np.empty(len(xyz), np.int64)
     for s in range(0, len(xyz), chunk):
-        ijk = np.floor((np.asarray(xyz[s:s + chunk], np.float64) - low) / voxel).astype(np.int64)
-        cells[s:s + chunk] = (ijk[:, 0] << 42) | (ijk[:, 1] << 21) | ijk[:, 2]
+        ijk = np.floor((np.asarray(xyz[s : s + chunk], np.float64) - low) / voxel).astype(np.int64)
+        cells[s : s + chunk] = (ijk[:, 0] << 42) | (ijk[:, 1] << 21) | ijk[:, 2]
     keys, cells = np.unique(cells, return_inverse=True)
     kept = []
     for s in range(0, len(triangles), chunk):
-        t = cells[np.asarray(triangles[s:s + chunk])]
+        t = cells[np.asarray(triangles[s : s + chunk])]
         kept.append(t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])])
     t = np.concatenate(kept) if kept else np.zeros((0, 3), np.int64)
     # one copy of each cell triangle, orientation kept (rotate the smallest index first)
@@ -77,28 +93,30 @@ def cluster(xyz: np.ndarray, triangles: np.ndarray, voxel: float, chunk: int = 2
 def preview(path: Path, output: Path, faces: int = 5_000_000) -> dict:
     vertices, triangles = read_ply(path)
     xyz = np.stack([vertices['x'], vertices['y'], vertices['z']], 1)
-    extent = float(np.ptp(xyz[::max(1, len(xyz) // 1_000_000)], 0).max())
+    extent = float(np.ptp(xyz[:: max(1, len(xyz) // 1_000_000)], 0).max())
     voxel = None
     if len(triangles) <= faces:
         cells, count, t = np.arange(len(xyz)), len(xyz), np.asarray(triangles)
     else:
-        sample = np.asarray(triangles[::max(1, len(triangles) // 1_000_000)])
+        sample = np.asarray(triangles[:: max(1, len(triangles) // 1_000_000)])
         edge = float(np.median(np.linalg.norm(xyz[sample[:, 0]].astype(np.float64) - xyz[sample[:, 1]], axis=1)))
         voxel = edge * np.sqrt(len(triangles) / faces)
-        for _ in range(3):                          # faces ~ 1 / voxel^2: measure, correct
+        for _ in range(3):  # faces ~ 1 / voxel^2: measure, correct
             cells, count, t = cluster(xyz, triangles, voxel)
-            if abs(len(t) - faces) < .25 * faces:
+            if abs(len(t) - faces) < 0.25 * faces:
                 break
             voxel *= np.sqrt(len(t) / faces)
     weight = np.bincount(cells, minlength=count).astype(np.float64)
-    mean = lambda v: (np.bincount(cells, np.asarray(v, np.float64), count) / weight)
+    mean = lambda v: np.bincount(cells, np.asarray(v, np.float64), count) / weight
     out = [mean(vertices[k]).astype(np.float32) for k in ('x', 'y', 'z')]
     names = vertices.dtype.names
     colour = all(k in names for k in ('red', 'green', 'blue'))
     if colour:
         out += [np.clip(np.round(mean(vertices[k])), 0, 255).astype(np.uint8) for k in ('red', 'green', 'blue')]
-    vertex_type = np.dtype([('x', '<f4'), ('y', '<f4'), ('z', '<f4')] +
-                           ([('red', 'u1'), ('green', 'u1'), ('blue', 'u1')] if colour else []))
+    vertex_type = np.dtype(
+        [('x', '<f4'), ('y', '<f4'), ('z', '<f4')]
+        + ([('red', 'u1'), ('green', 'u1'), ('blue', 'u1')] if colour else [])
+    )
     record = np.empty(count, vertex_type)
     for name, values in zip(vertex_type.names, out):
         record[name] = values
@@ -106,24 +124,34 @@ def preview(path: Path, output: Path, faces: int = 5_000_000) -> dict:
     face['n'], face['v'] = 3, t
     output.parent.mkdir(parents=True, exist_ok=True)
     with open(output, 'wb') as f:
-        props = ''.join(f'property float {k}\n' for k in 'xyz') + \
-            (''.join(f'property uchar {k}\n' for k in ('red', 'green', 'blue')) if colour else '')
-        f.write((f'ply\nformat binary_little_endian 1.0\nelement vertex {count}\n{props}'
-                 f'element face {len(t)}\nproperty list uchar int vertex_indices\nend_header\n').encode('ascii'))
+        props = ''.join(f'property float {k}\n' for k in 'xyz') + (
+            ''.join(f'property uchar {k}\n' for k in ('red', 'green', 'blue')) if colour else ''
+        )
+        f.write(
+            (
+                f'ply\nformat binary_little_endian 1.0\nelement vertex {count}\n{props}'
+                f'element face {len(t)}\nproperty list uchar int vertex_indices\nend_header\n'
+            ).encode('ascii')
+        )
         record.tofile(f)
         face.tofile(f)
-    return {'source_faces': int(len(triangles)), 'faces': int(len(t)), 'vertices': int(count),
-            'voxel': voxel, 'voxel_share_of_extent': None if voxel is None else voxel / extent}
+    return {
+        'source_faces': int(len(triangles)),
+        'faces': int(len(t)),
+        'vertices': int(count),
+        'voxel': voxel,
+        'voxel_share_of_extent': None if voxel is None else voxel / extent,
+    }
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mesh', type=Path)
-    p.add_argument('--faces', type=int, default=5_000_000, help='Target face count of the copy (about)')
-    p.add_argument('--output', type=Path, help='Default: <mesh>_preview.ply beside it')
-    a = p.parse_args()
-    output = a.output or a.mesh.with_name(a.mesh.stem + '_preview.ply')
-    print(preview(a.mesh, output, a.faces))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('mesh', type=Path)
+    parser.add_argument('--faces', type=int, default=5_000_000, help='Target face count of the copy (about)')
+    parser.add_argument('--output', type=Path, help='Default: <mesh>_preview.ply beside it')
+    args = parser.parse_args()
+    output = args.output or args.mesh.with_name(args.mesh.stem + '_preview.ply')
+    print(preview(args.mesh, output, args.faces))
     print(output)
 
 

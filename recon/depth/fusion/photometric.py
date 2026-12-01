@@ -10,6 +10,7 @@ neighbours are averaged so one occluded view does not veto a correct depth.
 A single patch is weak evidence where models differ by a millimetre or two,
 so scores are pooled over a window before comparing hypotheses.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -37,8 +38,11 @@ class Images:
     """
 
     def __init__(self, directory: Path, numbers: list[int], working_width: int, device: str):
-        files = {int(path.stem): path for path in directory.iterdir()
-                 if path.suffix.lower() in ('.png', '.jpg', '.jpeg') and path.stem.isdigit()}
+        files = {
+            int(path.stem): path
+            for path in directory.iterdir()
+            if path.suffix.lower() in ('.png', '.jpg', '.jpeg') and path.stem.isdigit()
+        }
         missing = [number for number in numbers if number not in files]
         if missing:
             raise FileNotFoundError(f'No full-resolution image for frames {missing[:5]} in {directory}')
@@ -69,44 +73,59 @@ def camera_normals(depth: np.ndarray, K: np.ndarray, smooth: int = 5, strips: in
     height, width = depth.shape
     out = np.empty((height, width, 3), np.float32)
     cols = np.arange(width, dtype=np.float32)
-    default = (0., 0., -1.)
+    default = (0.0, 0.0, -1.0)
 
     def strip(r0, r1):
-        lo, hi = max(r0 - 1, 0), min(r1 + 1, height)           # one row of context each side
+        lo, hi = max(r0 - 1, 0), min(r1 + 1, height)  # one row of context each side
         rows = np.arange(lo, hi, dtype=np.float32)[:, None]
         s = smoothed[lo:hi]
         x = (cols[None, :] - K[0, 2]) / K[0, 0] * s
-        p = (x, (rows - K[1, 2]) / K[1, 1] * s, s.astype(x.dtype))   # as np.stack: depth promoted to the others' type
+        p = (x, (rows - K[1, 2]) / K[1, 1] * s, s.astype(x.dtype))  # as np.stack: depth promoted to the others' type
         top, n_rows = r0 - lo, r1 - r0
-        first, last = max(r0, 1), min(r1, height - 1)           # rows with both vertical neighbours
+        first, last = max(r0, 1), min(r1, height - 1)  # rows with both vertical neighbours
         a, b = [], []
         for c in p:
             d = np.zeros((n_rows, width), c.dtype)
-            np.subtract(c[top:top + n_rows, 2:], c[top:top + n_rows, :-2], out=d[:, 1:-1])
+            np.subtract(c[top : top + n_rows, 2:], c[top : top + n_rows, :-2], out=d[:, 1:-1])
             a.append(d)
             e = np.zeros((n_rows, width), c.dtype)
             if last > first:
-                np.subtract(c[first - lo + 1:last - lo + 1], c[first - lo - 1:last - lo - 1], out=e[first - r0:last - r0])
+                np.subtract(
+                    c[first - lo + 1 : last - lo + 1], c[first - lo - 1 : last - lo - 1], out=e[first - r0 : last - r0]
+                )
             b.append(e)
-        n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]   # np.cross
-        length = np.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])                                # np.linalg.norm
+        n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]  # np.cross
+        length = np.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])  # np.linalg.norm
         scale = np.maximum(length, 1e-12)
         n = [np.where(length > 0, c / scale, default[k]) for k, c in enumerate(n)]
-        q = [c[top:top + n_rows] for c in p]
+        q = [c[top : top + n_rows] for c in p]
         flip = n[0] * q[0] + n[1] * q[1] + n[2] * q[2] > 0
-        low = weight[r0:r1] < .5
+        low = weight[r0:r1] < 0.5
         for k in range(3):
             c = np.where(flip, -n[k], n[k])
             c[low] = default[k]
             out[r0:r1, :, k] = c
+
     bounds = np.linspace(0, height, strips + 1).astype(int)
     list(_NORMAL_THREADS.map(lambda i: strip(bounds[i], bounds[i + 1]), range(strips)))
     return out
 
 
-def ncc_scores(images: Images, reference: int, others: list[int], K: dict, R: dict, t: dict,
-               depth: torch.Tensor, u: torch.Tensor, v: torch.Tensor, radius: int = 4,
-               best: int = 3, normals: torch.Tensor | None = None, cache: dict | None = None) -> torch.Tensor:
+def ncc_scores(
+    images: Images,
+    reference: int,
+    others: list[int],
+    K: dict,
+    R: dict,
+    t: dict,
+    depth: torch.Tensor,
+    u: torch.Tensor,
+    v: torch.Tensor,
+    radius: int = 4,
+    best: int = 3,
+    normals: torch.Tensor | None = None,
+    cache: dict | None = None,
+) -> torch.Tensor:
     """Mean of the best NCCs over neighbouring views for each pixel's depth hypothesis.
 
     u, v are working-frame pixels; K are working-frame intrinsics, scaled here to
@@ -121,15 +140,16 @@ def ncc_scores(images: Images, reference: int, others: list[int], K: dict, R: di
     device = depth.device
     s = images.scale
     if cache is not None and cache:
-        Ki, full_u, full_v, rays, centred, centred_norm = (cache[k] for k in
-                                                           ('Ki', 'full_u', 'full_v', 'rays', 'centred', 'centred_norm'))
+        Ki, full_u, full_v, rays, centred, centred_norm = (
+            cache[k] for k in ('Ki', 'full_u', 'full_v', 'rays', 'centred', 'centred_norm')
+        )
     else:
         Ki = K[reference].clone()
         Ki[:2] *= s
-        full_u, full_v = (u + .5) * s - .5, (v + .5) * s - .5
+        full_u, full_v = (u + 0.5) * s - 0.5, (v + 0.5) * s - 0.5
         steps = torch.arange(-radius, radius + 1, device=device, dtype=torch.float32)
         dy, dx = torch.meshgrid(steps, steps, indexing='ij')
-        px, py = full_u[:, None] + dx.reshape(-1), full_v[:, None] + dy.reshape(-1)   # (N, P)
+        px, py = full_u[:, None] + dx.reshape(-1), full_v[:, None] + dy.reshape(-1)  # (N, P)
         patch = bilinear(images.gray[reference], px, py)
         rays = torch.stack(((px - Ki[0, 2]) / Ki[0, 0], (py - Ki[1, 2]) / Ki[1, 1], torch.ones_like(px)), -1)
         centred = patch - patch.mean(1, keepdim=True)
@@ -141,22 +161,24 @@ def ncc_scores(images: Images, reference: int, others: list[int], K: dict, R: di
         camera = rays * depth[:, None, None]
     else:
         # Intersect each patch ray with the plane through the centre point with this normal.
-        centre_ray = torch.stack(((full_u - Ki[0, 2]) / Ki[0, 0], (full_v - Ki[1, 2]) / Ki[1, 1],
-                                  torch.ones_like(full_u)), -1)
-        offset = (normals * centre_ray).sum(-1) * depth                    # n . X0
-        along = (rays * normals[:, None]).sum(-1)                           # n . r
+        centre_ray = torch.stack(
+            ((full_u - Ki[0, 2]) / Ki[0, 0], (full_v - Ki[1, 2]) / Ki[1, 1], torch.ones_like(full_u)), -1
+        )
+        offset = (normals * centre_ray).sum(-1) * depth  # n . X0
+        along = (rays * normals[:, None]).sum(-1)  # n . r
         scale = offset[:, None] / torch.where(along.abs() > 1e-3, along, torch.full_like(along, 1e-3))
         scale = torch.where(scale > 0, scale, depth[:, None].expand_as(scale))
         camera = rays * scale[..., None]
-    world = (camera - t[reference]) @ R[reference]                      # world = R^T (x - t)
+    world = (camera - t[reference]) @ R[reference]  # world = R^T (x - t)
     scores = []
     for other in others:
         Ko = K[other].clone()
         Ko[:2] *= s
         projected = world @ R[other].T + t[other]
         z = projected[..., 2].clamp(min=1e-6)
-        target = bilinear(images.gray[other], Ko[0, 0] * projected[..., 0] / z + Ko[0, 2],
-                          Ko[1, 1] * projected[..., 1] / z + Ko[1, 2])
+        target = bilinear(
+            images.gray[other], Ko[0, 0] * projected[..., 0] / z + Ko[0, 2], Ko[1, 1] * projected[..., 1] / z + Ko[1, 2]
+        )
         target = target - target.mean(1, keepdim=True)
         scores.append((centred * target).sum(1) / (centred_norm * target.norm(dim=1) + 1e-3))
     stacked = torch.stack(scores)

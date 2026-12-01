@@ -1062,4 +1062,96 @@ The best measured mesh is the SAM-HQ mask variant at the path above. With 57 reg
 
 The full-scene integration maps each MoGe depth pixel through the frame's calibrated intrinsics and optimized COLMAP pose. It rejects large relative depth jumps before TSDF fusion. Object extraction projects scene faces into multiple views, checks depth visibility, and retains faces supported by masks. Mask voting can itself introduce open boundaries. There is no claimed online loop closure or metric-scale guarantee.
 
+## Appendix: PIPELINE.md results retired 2026-11-30
+
+The "Current results (default pipeline)" section of docs/PIPELINE.md as it stood until 2026-11-30 (MobileBrick-era default pipeline, before the final recipe), moved verbatim; headings demoted one level.
+
+### Current results (default pipeline), as of 2026-11-12
+
+| | MobileBrick (18, median over scenes) | DTU (15) |
+|---|---|---|
+| F-score at 1 / 2 mm | 54.1 / 75.1% | — |
+| Recall / precision at 1 mm | 47.1 / 63.8% | — |
+| Shape median / p90 | 0.671 / 3.12 mm | — |
+| Official surface median | 1.846 mm | — |
+| Coverage ≤ 10 mm | 95.2% | — |
+| Chamfer, mean / median | — | 0.886 / 0.680 mm |
+| Shape chamfer, mean / median | — | 0.505 / 0.468 mm |
+
+DTU with the dataset's cameras (2026-10-11, current defaults; `runs/real/dtu_sweep_truek/` true intrinsics with our poses, `runs/real/dtu_sweep_truecams/<scan>/cams/` true intrinsics and poses via the stage-ranking reference substitution):
+
+| Cameras | Chamfer mean / median | Accuracy | Completeness | Shape chamfer |
+|---|---|---|---|---|
+| Estimated (default) | 0.886 / 0.680 | 0.848 | 0.924 | 0.505 |
+| True intrinsics, our poses | 0.818 / 0.665 | 0.757 | 0.879 | 0.504 |
+| True intrinsics, our poses, orientation alignment (`pose_aligned_chamfer_mm`) | 0.594 | | | |
+| True intrinsics and poses | 0.556 / 0.504 | 0.542 | 0.569 | 0.510 |
+
+Shape chamfer is unchanged across the three, so the whole gap is placement, not surface quality. Where the placement error comes from (2026-10-11):
+- Camera-centre residuals are lateral (across the view axis), 0.4–1.3 mm, with 0.1–0.2° orientation error: the pivot ambiguity of a narrow lens (DTU about 31° field of view, cameras about 630 mm from the object).
+- The official alignment fits a similarity to camera centres only. Its rotation is weakly fixed by centres on a cap, and the 600 mm lever arm turns 0.06–0.34° into 0.5–3 mm at the object even with true intrinsics.
+- Taking the rotation from the camera orientations instead (`mesh.pose_similarity`, reported as `pose_aligned_*` by `metrics/dtu.py`) gives 0.594 mm with true intrinsics: our poses are nearly as good as DTU's (0.556).
+- With estimated intrinsics it fails (2.28 mm): DTU's principal point is (823, 619), about 30 px from the centre we assume, which tilts every estimated camera by the same 0.6°. Fitting a shared camera-frame rotation in the alignment recovers that bias (0.58–0.70° on every scan) but improves placement only modestly (median 1.34 to 1.23 mm).
+- Self-calibration doesn't fix it: estimating the principal point (`REFINE_PP=1`) gets within 5–15 px but leaves pose error at 0.90 against 0.94 mm and hurts MobileBrick badly (jeep 0.84 to 4.19 mm); separate x/y focal (`CAMERA_MODEL=pinhole`, DTU's pixels are 0.3% non-square) and exhaustive pairs change nothing; ALIKED keypoints (`FEATURES=aliked`) cut the focal error on scan37/63/83 (−1.5/−1.1/−1.4% to −0.8/−0.65/−0.4%) but not pose error. Runs in `runs/real/dev/poses/<variant>/<scene>/`. Published means, all with the dataset's cameras: 3DGS 1.96, NeRF 1.49, SuGaR 1.33, VolSDF 0.86, NeuS 0.84, 2DGS 0.80, GSDF 0.80, GOF 0.74, QGS 0.73, Neuralangelo 0.61, PGSR 0.53, DiGS 0.46. With COLMAP poses and true intrinsics, Voxurf scores 3.48 and 0.85 after PoRF pose refinement (Bian et al., ICLR 2024; PoRF assumes known intrinsics, so compare it with our true-intrinsics rows). Our scans take about 2–2.5 minutes each to the object mesh, one at a time on one GPU (`runs/real/dtu_profile`: 109–143 s; two at once roughly doubles each because GPU stages wait on each other).
+
+MobileBrick under its official protocol (2026-10-12; `metrics/object_official.json`, mean of the 18 test scenes; published rows from the MobileBrick paper, Table 2, and PoRF, Table 4):
+
+| Method | Poses | F1 @ 2.5 mm | F1 @ 5 mm | Chamfer (mm, sum) |
+|---|---|---|---|---|
+| Ours, dataset masks (`…_sweep_support`) | estimated (RGB only) | 64.9 | 87.0 | 5.77 |
+| Ours, BiRefNet masks (`…_sweep_birefnet_support`) | estimated (RGB only) | 65.5 | 87.1 | 5.65 |
+| Ours, dataset masks, scale error removed (`scaled_*`) | estimated | 78.8 | 90.7 | 4.29 |
+| COLMAP MVS | given | 71.1 | 88.7 | 5.26 |
+| NeuS (>10 h per object) | given | 73.7 | 89.3 | 4.74 |
+| Voxurf | given | 75.1 | 90.4 | 4.71 |
+| Voxurf | ARKit | 69.2 | 88.4 | 5.30 |
+| Voxurf + PoRF | ARKit, refined | 75.7 | 90.7 | 4.67 |
+
+The official alignment is rigid (no scale), so our 1–2.5% focal over-estimate on these phone captures (object about 1% too large, ~2 mm on 20 cm) costs about 14 points of F1 @ 2.5 mm; the official ICP's fitness test passed on only 8 of 18 scenes. With that scale removed the surface beats every published row. As on DTU, the remaining gap is camera calibration.
+
+The same official protocol over the kept MobileBrick sweeps (mean of 18; scaled = after our scaled ICP). These are the historical configurations, not leave-one-out ablations (those are queued):
+
+| Sweep | F1 @ 2.5 / 5 mm | Chamfer mm | Scaled F1 @ 2.5 | Scaled chamfer |
+|---|---|---|---|---|
+| `…_sweep_nofusion` (VGGT hybrid, no fusion) | 58.7 / 83.7 | 6.62 | 72.5 | 5.21 |
+| `…_sweep_norefine` (fusion, no refinement) | 60.4 / 85.0 | 6.36 | 75.7 | 4.87 |
+| `…_sweep_v2` (+ refinement, DA3 504, scene-TSDF object) | 63.1 / 85.8 | 6.17 | 76.8 | 4.77 |
+| `…_sweep_v3` (DA3 756, weighted object TSDF) | 65.0 / 87.0 | 5.76 | 78.6 | 4.29 |
+| `…_sweep` (1% check, robust pass) | 64.9 / 87.0 | 5.77 | 78.8 | 4.28 |
+| `…_sweep_support` (support filter, current) | 64.9 / 87.0 | 5.77 | 78.8 | 4.29 |
+
+Fusion and refinement carry the gains under the official metric (+6.3 scaled F1 @ 2.5 from no fusion to v3); the last two changes are neutral on it.
+
+Pose accuracy (`metrics/pose_auc.json`, mean over scenes): MobileBrick AUC@1 / @3 / @30 = 90.1 / 95.5 / 99.0, median relative rotation / translation error 0.37° / 0.35°. DTU 98.5 / 99.5 / 99.95, 0.39° / 0.52°; with true intrinsics 99.99 / 100 / 100, 0.11° / 0.12° (the principal-point bias again).
+
+Run time (`benchmark/timing.py`; `runs/real/{mobilebrick,dtu}_profile`, one scene at a time on an RTX 4090; seconds from the first stage to scoring):
+
+| Scene | Frames | Total | Texture | Scene mesh + clouds | Object mesh only |
+|---|---|---|---|---|---|
+| jeep | 43 | 162 | 25 | 15 | 122 |
+| audi | 45 | 161 | 19 | 11 | 131 |
+| convertible | 63 | 280 | 100 | 13 | 167 |
+| big_ben | 127 | 520 | 137 | 20 | 363 |
+| DTU scan24 | 49 | 283 | 133 | 7 | 143 |
+| DTU scan37 | 49 | 259 | 127 | 6 | 126 |
+| DTU scan63 | 49 | 146 | 29 | 8 | 109 |
+| DTU scan83 | 49 | 166 | 23 | 10 | 133 |
+
+The object mesh, the evaluated output, takes about 2–2.5 minutes for 43–49 frames and scales roughly linearly with frames (big_ben, 127 frames: 6 minutes). Texturing (xatlas unwrap plus projection) varies most, 19–137 s, with mesh complexity. Largest geometry stages: camera poses (35–40 s), DA3 (24 s), VGGT (18–21 s), MoGe (15 s), photometric refinement (11–14 s), weighted object TSDF (11–14 s). Peak GPU memory above idle: 20.1 GiB (DA3-Giant at 756 px); VGGT 13, scene TSDF 9–12, everything else under 6. The DTU profile overlapped with CPU-only rescoring, so its pose times may be slightly high.
+
+#### History of the main changes
+
+| Change | MobileBrick shape median / p90 | DTU mean chamfer |
+|---|---|---|
+| VGGT hybrid (no fusion) | 0.862 / 3.26 | 0.965 |
+| + photometric fusion of VGGT and DA3 | 0.772 / 3.05 | 0.916 |
+| + plane-sweep refinement | 0.723 / 2.80 | 0.884 |
+| + DA3 at 756 px, confidence-weighted object TSDF | 0.707 / 3.14 (F@1mm 50.4 to 53.5%) | 0.889 (shape chamfer 0.601 to 0.515) |
+| + 1% cross-view tolerance, robust TSDF pass | 0.671 / 3.12 (F@1mm 54.1%; 15 of 18 better) | 0.886 (shape chamfer 0.505; 13 of 15 better) |
+| Scene TSDF band 4 voxels instead of a fixed 0.12 (scene mode only, Gaussian depth; 2026-11-02) | 0.587 -> 0.534 (scene mode, 18 scenes) | 0.813 -> 0.777 (scene mode, 12 unburned scans, 12 of 12 better) |
+
+#### Where the remaining error is
+Current understanding (2026-11-12; evidence in `docs/LOG.md`). Our depth, the photos and our cameras agree with each other; against the laser scan the surface sits nearer the camera away from each view's centre (Truck about -5 mm). The camera solve explains at most about 1.5 mm of it (lens and principal point ruled out); per-view depth is about 10 times less accurate at its corners, but leaving the edges out of fusion changes F by +0.1. Precision is lost mostly on the truck itself. An audit of every stage that could lose precision is running (`runs/tnt_diag/chain_1112.sh`).
+
+
 

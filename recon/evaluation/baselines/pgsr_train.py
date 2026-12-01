@@ -28,6 +28,7 @@ torch.Tensor.backward is wrapped so that, on train.py's scalar loss, W times the
 relative difference between that render's plane depth and the prior (where the prior
 exists) is added before the gradients are computed.
 """
+
 import os
 import runpy
 import sys
@@ -41,7 +42,7 @@ _choice = np.random.choice
 
 def choice(a, size=None, replace=True, p=None):
     if not replace and p is None and size is not None and np.ndim(a) == 0:
-        return torch.randperm(int(a), device='cuda')[:int(size)]
+        return torch.randperm(int(a), device='cuda')[: int(size)]
     return _choice(a, size, replace, p)
 
 
@@ -51,12 +52,13 @@ def take(argv: list[str], name: str):
         return None
     index = argv.index(name)
     value = argv[index + 1]
-    del argv[index:index + 2]
+    del argv[index : index + 2]
     return value
 
 
-def install_depth_prior(directory: Path, weight: float, clip: float = 0., decay: int = 0) -> None:
+def install_depth_prior(directory: Path, weight: float, clip: float = 0.0, decay: int = 0) -> None:
     import gaussian_renderer
+
     render, backward = gaussian_renderer.render, torch.Tensor.backward
     state, priors, step = {}, {}, [0]
 
@@ -69,7 +71,7 @@ def install_depth_prior(directory: Path, weight: float, clip: float = 0., decay:
     def recording_render(camera, *args, **kwargs):
         training_view = torch.is_grad_enabled() and 'camera' not in state
         if training_view:
-            kwargs['return_plane'] = True       # depth from the first iteration; PGSR's own losses start later
+            kwargs['return_plane'] = True  # depth from the first iteration; PGSR's own losses start later
         package = render(camera, *args, **kwargs)
         if training_view:
             state['camera'], state['package'] = camera, package
@@ -85,7 +87,7 @@ def install_depth_prior(directory: Path, weight: float, clip: float = 0., decay:
                     relative = (depth[valid] - target[valid]).abs() / target[valid]
                     if clip > 0:
                         relative = relative.clamp(max=clip)
-                    scale = max(0., 1 - step[0] / decay) if decay > 0 else 1.
+                    scale = max(0.0, 1 - step[0] / decay) if decay > 0 else 1.0
                     if scale > 0:
                         tensor = tensor + weight * scale * relative.mean()
             step[0] += 1
@@ -98,11 +100,11 @@ def install_depth_prior(directory: Path, weight: float, clip: float = 0., decay:
 
 if __name__ == '__main__':
     np.random.choice = choice
-    sys.path.insert(0, os.getcwd())                 # the PGSR checkout
+    sys.path.insert(0, os.getcwd())  # the PGSR checkout
     argv = sys.argv[1:]
     directory, weight, clip = take(argv, '--depth-prior'), take(argv, '--depth-weight'), take(argv, '--depth-clip')
     decay = take(argv, '--depth-decay')
     if directory is not None:
-        install_depth_prior(Path(directory), float(weight or 1.0), float(clip or 0.), int(decay or 0))
+        install_depth_prior(Path(directory), float(weight or 1.0), float(clip or 0.0), int(decay or 0))
     sys.argv = ['train.py', *argv]
     runpy.run_path('train.py', run_name='__main__')

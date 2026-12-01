@@ -1,2 +1,1 @@
-"""Tools that locate where error comes from.
-"""
+"""Tools that locate where error comes from."""

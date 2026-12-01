@@ -1,2 +1,1 @@
-"""DTU (NeuS release) conversion into prepared sequences and reference files.
-"""
+"""DTU (NeuS release) conversion into prepared sequences and reference files."""

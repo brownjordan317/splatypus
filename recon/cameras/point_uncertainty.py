@@ -16,6 +16,7 @@ ignored, as our working frames are undistorted.
 
 load(model_dir) -> dict of arrays: point ids, X (P, 3), per observation: point index, image id, frame number, u, v, depth,
 relative depth sigma; and 'size' (W, H) of the first camera."""
+
 from pathlib import Path
 
 import numpy as np
@@ -27,11 +28,13 @@ def intrinsics(cam: list[str]) -> tuple[float, float, float, float]:
     p = list(map(float, cam[4:]))
     if cam[1] in ('PINHOLE', 'OPENCV', 'FULL_OPENCV', 'OPENCV_FISHEYE'):
         return p[0], p[1], p[2], p[3]
-    return p[0], p[0], p[1], p[2]                                       # SIMPLE_PINHOLE, SIMPLE_RADIAL, RADIAL, ...
+    return p[0], p[0], p[1], p[2]  # SIMPLE_PINHOLE, SIMPLE_RADIAL, RADIAL, ...
 
 
 def load(model: Path, min_track: int = 2) -> dict:
-    cams = {int(c[0]): c for c in (l.split() for l in open(model / 'cameras.txt') if l.strip() and not l.startswith('#'))}
+    cams = {
+        int(c[0]): c for c in (l.split() for l in open(model / 'cameras.txt') if l.strip() and not l.startswith('#'))
+    }
     first = next(iter(cams.values()))
     W, H = int(first[2]), int(first[3])
     Rs, ts, frame_of, cam_of = {}, {}, {}, {}
@@ -41,7 +44,9 @@ def load(model: Path, min_track: int = 2) -> dict:
         if len(q) >= 10:
             k = int(q[0])
             Rs[k] = Rotation.from_quat([float(q[2]), float(q[3]), float(q[4]), float(q[1])]).as_matrix()
-            ts[k] = np.array(list(map(float, q[5:8]))); frame_of[k] = int(Path(q[9]).stem); cam_of[k] = intrinsics(cams[int(q[8])])
+            ts[k] = np.array(list(map(float, q[5:8])))
+            frame_of[k] = int(Path(q[9]).stem)
+            cam_of[k] = intrinsics(cams[int(q[8])])
     pts, errs, ob_pt, ob_img = [], [], [], []
     for l in open(model / 'points3D.txt'):
         if l.startswith('#') or not l.strip():
@@ -51,15 +56,18 @@ def load(model: Path, min_track: int = 2) -> dict:
         if len(track) < min_track:
             continue
         idx = len(pts)
-        pts.append(list(map(float, q[1:4]))); errs.append(float(q[7]))
-        ob_pt += [idx] * len(track); ob_img += track
+        pts.append(list(map(float, q[1:4])))
+        errs.append(float(q[7]))
+        ob_pt += [idx] * len(track)
+        ob_img += track
     X, err = np.array(pts), np.array(errs)
     ob_pt, ob_img = np.array(ob_pt), np.array(ob_img)
-    ids = sorted(Rs); pos = {k: i for i, k in enumerate(ids)}
-    R = np.stack([Rs[k] for k in ids])[[pos[k] for k in ob_img]]          # (O, 3, 3)
+    ids = sorted(Rs)
+    pos = {k: i for i, k in enumerate(ids)}
+    R = np.stack([Rs[k] for k in ids])[[pos[k] for k in ob_img]]  # (O, 3, 3)
     t = np.stack([ts[k] for k in ids])[[pos[k] for k in ob_img]]
-    fx, fy, cx, cy = np.stack([cam_of[k] for k in ids])[[pos[k] for k in ob_img]].T          # each observation's own camera
-    c = np.einsum('oij,oj->oi', R, X[ob_pt]) + t                            # camera coordinates
+    fx, fy, cx, cy = np.stack([cam_of[k] for k in ids])[[pos[k] for k in ob_img]].T  # each observation's own camera
+    c = np.einsum('oij,oj->oi', R, X[ob_pt]) + t  # camera coordinates
     z = c[:, 2]
     front = z > 1e-9
     # d(u, v)/dc = f/z [[1, 0, -x/z], [0, 1, -y/z]];  J = d(u, v)/dX = d(u, v)/dc R
@@ -70,20 +78,33 @@ def load(model: Path, min_track: int = 2) -> dict:
     dc[:, 1, 2] = -fy * c[:, 1] / np.where(front, z, 1) ** 2
     J = np.einsum('oij,ojk->oik', dc, R) * front[:, None, None]
     info = np.zeros((len(X), 3, 3))
-    np.add.at(info, ob_pt, np.einsum('oji,ojk->oik', J, J))               # sum of J^T J per point
+    np.add.at(info, ob_pt, np.einsum('oji,ojk->oik', J, J))  # sum of J^T J per point
     cov = np.linalg.pinv(info) * (np.maximum(err, 1e-3) ** 2)[:, None, None]
-    axis = R[:, 2, :]                                                       # optical axis of each observing view (world)
+    axis = R[:, 2, :]  # optical axis of each observing view (world)
     var_z = np.einsum('oi,oij,oj->o', axis, cov[ob_pt], axis)
-    u, v = fx * c[:, 0] / np.where(front, z, 1) + cx - .5, fy * c[:, 1] / np.where(front, z, 1) + cy - .5
+    u, v = fx * c[:, 0] / np.where(front, z, 1) + cx - 0.5, fy * c[:, 1] / np.where(front, z, 1) + cy - 0.5
     inside = front & (u >= 0) & (u <= W - 1) & (v >= 0) & (v <= H - 1)
-    return {'X': X, 'error': err, 'point': ob_pt[inside], 'image': ob_img[inside],
-            'frame': np.array([frame_of[k] for k in ob_img[inside]]), 'u': u[inside], 'v': v[inside], 'depth': z[inside],
-            'rel_sigma': np.sqrt(np.maximum(var_z[inside], 0)) / z[inside], 'size': (W, H)}
+    return {
+        'X': X,
+        'error': err,
+        'point': ob_pt[inside],
+        'image': ob_img[inside],
+        'frame': np.array([frame_of[k] for k in ob_img[inside]]),
+        'u': u[inside],
+        'v': v[inside],
+        'depth': z[inside],
+        'rel_sigma': np.sqrt(np.maximum(var_z[inside], 0)) / z[inside],
+        'size': (W, H),
+    }
 
 
 if __name__ == '__main__':
     import sys, time
-    t0 = time.time(); d = load(Path(sys.argv[1]))
+
+    t0 = time.time()
+    d = load(Path(sys.argv[1]))
     s = d['rel_sigma']
-    print(f"{len(d['X']):,} points, {len(s):,} observations in {time.time() - t0:.1f} s; relative depth sigma median {np.median(s):.2e}, "
-          f"p10 {np.percentile(s, 10):.2e}, p90 {np.percentile(s, 90):.2e}")
+    print(
+        f"{len(d['X']):,} points, {len(s):,} observations in {time.time() - t0:.1f} s; relative depth sigma median {np.median(s):.2e}, "
+        f"p10 {np.percentile(s, 10):.2e}, p90 {np.percentile(s, 90):.2e}"
+    )

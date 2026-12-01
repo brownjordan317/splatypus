@@ -1,4 +1,5 @@
 """Progress output falls back to plain start/finish lines outside a terminal."""
+
 import pytest
 
 from recon.common.progress import bar, done, heading, spinner

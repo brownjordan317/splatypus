@@ -17,6 +17,7 @@ load_fn.py) and its pose decoding (vggt/utils/pose_enc.py, extrinsics world-to-
 camera in OpenCV convention, intrinsics in the padded 518-pixel frame), inverted
 here back to the working frames.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -59,8 +60,9 @@ def working_intrinsics(K: np.ndarray, width: int, height: int) -> np.ndarray:
     return K
 
 
-def write_model(output: Path, frames: list[int], Ks: list[np.ndarray], extrinsics: list[np.ndarray],
-                width: int, height: int) -> None:
+def write_model(
+    output: Path, frames: list[int], Ks: list[np.ndarray], extrinsics: list[np.ndarray], width: int, height: int
+) -> None:
     """COLMAP text model, one PINHOLE camera per frame, and the pipeline's trajectory.csv."""
     (output / 'sparse_txt').mkdir(parents=True, exist_ok=True)
     (output / 'export').mkdir(parents=True, exist_ok=True)
@@ -69,8 +71,10 @@ def write_model(output: Path, frames: list[int], Ks: list[np.ndarray], extrinsic
         cameras.append(f'{index} PINHOLE {width} {height} {K[0, 0]} {K[1, 1]} {K[0, 2]} {K[1, 2]}')
         rotation, translation = extrinsic[:3, :3], extrinsic[:3, 3]
         qx, qy, qz, qw = Rotation.from_matrix(rotation).as_quat()
-        images += [f'{index} {qw} {qx} {qy} {qz} {translation[0]} {translation[1]} {translation[2]} '
-                   f'{index} {frame:08d}.png', '0 0 -1']                  # no observations (parsers skip blank lines)
+        images += [
+            f'{index} {qw} {qx} {qy} {qz} {translation[0]} {translation[1]} {translation[2]} {index} {frame:08d}.png',
+            '0 0 -1',
+        ]  # no observations (parsers skip blank lines)
         center = -rotation.T @ translation
         cx, cy, cz, cw = Rotation.from_matrix(rotation.T).as_quat()
         rows.append(f'{frame},tracked,{center[0]},{center[1]},{center[2]},{cx},{cy},{cz},{cw},0,0,0,0')
@@ -96,14 +100,14 @@ def landmarks(depths: dict, masks: dict, Ks: dict, extrinsics: dict, count: int 
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('sequence', type=Path, help='Prepared sequence with frames/ and masks/')
-    p.add_argument('--masks', type=Path, help='Mask folder (default: sequence/masks)')
-    p.add_argument('--output', type=Path, required=True, help='Run folder (poses/, depth/, work/, mesh/)')
-    p.add_argument('--max-frames', type=int, default=96, help='Frames in the single forward pass (24 GB GPU)')
-    p.add_argument('--normalize-depth', type=float, default=6.5)
-    p.add_argument('--checkpoint-dir', type=Path)
-    a = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sequence', type=Path, help='Prepared sequence with frames/ and masks/')
+    parser.add_argument('--masks', type=Path, help='Mask folder (default: sequence/masks)')
+    parser.add_argument('--output', type=Path, required=True, help='Run folder (poses/, depth/, work/, mesh/)')
+    parser.add_argument('--max-frames', type=int, default=96, help='Frames in the single forward pass (24 GB GPU)')
+    parser.add_argument('--normalize-depth', type=float, default=6.5)
+    parser.add_argument('--checkpoint-dir', type=Path)
+    a = parser.parse_args()
     warnings.filterwarnings('ignore', category=FutureWarning, module='vggt')
     from huggingface_hub import snapshot_download
     from vggt.models.vggt import VGGT
@@ -122,8 +126,11 @@ def main() -> None:
     network.track_head = None
     network.point_head = None
     images = load_and_preprocess_images([str(path) for path in paths], mode='pad').cuda()
-    with spinner(f'VGGT forward pass over {len(paths)} frames'), torch.inference_mode(), \
-            torch.autocast('cuda', dtype=torch.bfloat16):
+    with (
+        spinner(f'VGGT forward pass over {len(paths)} frames'),
+        torch.inference_mode(),
+        torch.autocast('cuda', dtype=torch.bfloat16),
+    ):
         predicted = network(images)
         extrinsic, intrinsic = pose_encoding_to_extri_intri(predicted['pose_enc'], images.shape[-2:])
     depth_maps = predicted['depth'][0, ..., 0].float().cpu().numpy()
@@ -150,17 +157,47 @@ def main() -> None:
     cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(landmarks(depths, masks, Ks, poses)))
     (poses_dir / 'export_object').mkdir(parents=True, exist_ok=True)
     o3d.io.write_point_cloud(str(poses_dir / 'export_object/landmarks.ply'), cloud)
-    (a.output / 'summary_vggt.json').write_text(json.dumps(
-        {'frames': len(frames), 'scale_to_map': scale, 'checkpoint': str(checkpoint)}, indent=2) + '\n')
+    (a.output / 'summary_vggt.json').write_text(
+        json.dumps({'frames': len(frames), 'scale_to_map': scale, 'checkpoint': str(checkpoint)}, indent=2) + '\n'
+    )
     model, trajectory = poses_dir / 'sparse_txt', poses_dir / 'export/trajectory.csv'
     work, mesh = a.output / 'work', a.output / 'mesh'
     run = lambda *args: subprocess.run([sys.executable, '-m', *map(str, args)], check=True)
-    run('recon.surface.tsdf', a.sequence, '--model', model, '--trajectory', trajectory, '--depth-dir', depth_dir,
-        '--output', work / 'scene.ply', '--min-views', 3)
-    run('recon.surface.object', work / 'scene.ply', '--bounds-cloud', poses_dir / 'export_object/landmarks.ply',
-        '--masks-dir', masks_dir, '--depth-dir', depth_dir, '--trajectory', trajectory, '--model', model,
-        '--output', work / 'object.ply', '--min-ratio', .8, '--min-component-support', .25)
-    run('recon.surface.clean', work / 'object.ply', mesh / 'object.ply', '--hole-size', .08)
+    run(
+        'recon.surface.tsdf',
+        a.sequence,
+        '--model',
+        model,
+        '--trajectory',
+        trajectory,
+        '--depth-dir',
+        depth_dir,
+        '--output',
+        work / 'scene.ply',
+        '--min-views',
+        3,
+    )
+    run(
+        'recon.surface.object',
+        work / 'scene.ply',
+        '--bounds-cloud',
+        poses_dir / 'export_object/landmarks.ply',
+        '--masks-dir',
+        masks_dir,
+        '--depth-dir',
+        depth_dir,
+        '--trajectory',
+        trajectory,
+        '--model',
+        model,
+        '--output',
+        work / 'object.ply',
+        '--min-ratio',
+        0.8,
+        '--min-component-support',
+        0.25,
+    )
+    run('recon.surface.clean', work / 'object.ply', mesh / 'object.ply', '--hole-size', 0.08)
     done(f'VGGT feed-forward baseline: {len(frames)} frames -> {mesh / "object.ply"}')
 
 

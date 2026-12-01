@@ -6,6 +6,7 @@ into intrinsics and a camera-to-world pose; poses are written in metres so the
 existing trajectory and mesh tools apply unchanged. Frames are halved like
 MobileBrick, and the reference scan and evaluation masks are linked per scan.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -28,7 +29,7 @@ def decompose(projection: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     K = K / K[2, 2]
     pose = np.eye(4)
     pose[:3, :3] = rotation.T
-    pose[:3, 3] = (center[:3] / center[3]).ravel() / 1000.
+    pose[:3, 3] = (center[:3] / center[3]).ravel() / 1000.0
     return K, pose
 
 
@@ -55,15 +56,19 @@ def prepare_scan(source: Path, reference: Path, data: Path, sequence: Path) -> d
         np.savetxt(data / 'pose' / f'{index:06d}.txt', pose, fmt='%.10f')
         height, width = image.shape[:2]
         size = (width // 2, height // 2)
-        cv2.imwrite(str(sequence / 'frames' / f'{index:08d}.png'),
-                    cv2.resize(image, size, interpolation=cv2.INTER_AREA))
-        cv2.imwrite(str(sequence / 'masks' / f'{index:08d}.png'),
-                    np.where(cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST) > 127,
-                             255, 0).astype(np.uint8))
+        cv2.imwrite(
+            str(sequence / 'frames' / f'{index:08d}.png'), cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        )
+        cv2.imwrite(
+            str(sequence / 'masks' / f'{index:08d}.png'),
+            np.where(cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST) > 127, 255, 0).astype(np.uint8),
+        )
         matrices.append(K)
-    links = {'stl_total.ply': reference / 'Points/stl' / f'stl{scan:03d}_total.ply',
-             'ObsMask.mat': reference / 'SampleSet/MVS Data/ObsMask' / f'ObsMask{scan}_10.mat',
-             'Plane.mat': reference / 'SampleSet/MVS Data/ObsMask' / f'Plane{scan}.mat'}
+    links = {
+        'stl_total.ply': reference / 'Points/stl' / f'stl{scan:03d}_total.ply',
+        'ObsMask.mat': reference / 'SampleSet/MVS Data/ObsMask' / f'ObsMask{scan}_10.mat',
+        'Plane.mat': reference / 'SampleSet/MVS Data/ObsMask' / f'Plane{scan}.mat',
+    }
     # Source images, so Makefile checks for $(DATA)/<scan>/image find the scan.
     image_link = data / 'image'
     image_link.unlink(missing_ok=True)
@@ -75,24 +80,32 @@ def prepare_scan(source: Path, reference: Path, data: Path, sequence: Path) -> d
         link = data / 'reference' / name
         link.unlink(missing_ok=True)
         link.symlink_to(target.resolve())
-    calibration = {'camera_matrix': np.median(np.stack(matrices), axis=0).tolist(),
-                   'image_size': [width, height],
-                   'source': 'DTU per-image intrinsics median; use intrinsic/ for exact cameras'}
+    calibration = {
+        'camera_matrix': np.median(np.stack(matrices), axis=0).tolist(),
+        'image_size': [width, height],
+        'source': 'DTU per-image intrinsics median; use intrinsic/ for exact cameras',
+    }
     (sequence / 'calibration.json').write_text(json.dumps(calibration, indent=2) + '\n')
-    summary = {'scene': f'scan{scan}', 'frames': len(images), 'source_size': [width, height],
-               'working_size': list(size), 'mask_source': 'IDR/NeuS DTU object masks'}
+    summary = {
+        'scene': f'scan{scan}',
+        'frames': len(images),
+        'source_size': [width, height],
+        'working_size': list(size),
+        'mask_source': 'IDR/NeuS DTU object masks',
+    }
     (sequence / 'sequence.json').write_text(json.dumps(summary, indent=2) + '\n')
     return summary
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', type=Path, required=True,
-                        help='DTU root holding neus/, Points/ and SampleSet/')
-    parser.add_argument('--data', type=Path, required=True,
-                        help='Converted per-scan cameras, poses and reference links')
-    parser.add_argument('--output', type=Path, default=Path('runs/real/dtu_benchmark'),
-                        help='Prepared half-resolution sequences')
+    parser.add_argument('--source', type=Path, required=True, help='DTU root holding neus/, Points/ and SampleSet/')
+    parser.add_argument(
+        '--data', type=Path, required=True, help='Converted per-scan cameras, poses and reference links'
+    )
+    parser.add_argument(
+        '--output', type=Path, default=Path('runs/real/dtu_benchmark'), help='Prepared half-resolution sequences'
+    )
     args = parser.parse_args()
     scans = sorted((args.source / 'neus').glob('dtu_scan*'))
     for scan in bar(scans, desc='Preparing DTU', unit='scan'):

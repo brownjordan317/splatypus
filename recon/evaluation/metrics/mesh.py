@@ -7,6 +7,7 @@ recovered. The shape metrics then refine that alignment, scale included, by
 fitting the surface itself (ICP): from RGB alone absolute scale cannot be known,
 and a 1% focal or scale offset otherwise reads as millimetres of surface error.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -42,12 +43,10 @@ def similarity(trajectory: Path, pose_dir: Path):
     estimates, references = np.asarray(estimates), np.asarray(references)
     estimate_center = estimates.mean(axis=0)
     reference_center = references.mean(axis=0)
-    u, singular, vt = np.linalg.svd(
-        (estimates - estimate_center).T @ (references - reference_center))
-    reflection = np.diag([1., 1., np.linalg.det(u @ vt)])
+    u, singular, vt = np.linalg.svd((estimates - estimate_center).T @ (references - reference_center))
+    reflection = np.diag([1.0, 1.0, np.linalg.det(u @ vt)])
     rotation = u @ reflection @ vt
-    scale = float(np.sum(singular * np.diag(reflection))
-                  / np.sum((estimates - estimate_center) ** 2))
+    scale = float(np.sum(singular * np.diag(reflection)) / np.sum((estimates - estimate_center) ** 2))
     aligned = (estimates - estimate_center) @ rotation * scale + reference_center
     pose_errors = np.linalg.norm(aligned - references, axis=1)
     return estimate_center, reference_center, rotation, scale, pose_errors
@@ -82,16 +81,15 @@ def pose_similarity(trajectory: Path, pose_dir: Path):
         raise ValueError('At least three matched camera poses are required')
     estimates, references = np.asarray(estimates), np.asarray(references)
     u, _, vt = np.linalg.svd(rotations)
-    rotation = (u @ np.diag([1., 1., np.linalg.det(u @ vt)]) @ vt).T     # row-vector convention
+    rotation = (u @ np.diag([1.0, 1.0, np.linalg.det(u @ vt)]) @ vt).T  # row-vector convention
     estimate_center, reference_center = estimates.mean(axis=0), references.mean(axis=0)
     rotated = (estimates - estimate_center) @ rotation
-    scale = float(np.sum(rotated * (references - reference_center)) / np.sum(rotated ** 2))
+    scale = float(np.sum(rotated * (references - reference_center)) / np.sum(rotated**2))
     pose_errors = np.linalg.norm(rotated * scale + reference_center - references, axis=1)
     return estimate_center, reference_center, rotation, scale, pose_errors
 
 
-def icp_similarity(points: np.ndarray, reference: np.ndarray,
-                   distances: tuple[float, ...]) -> np.ndarray:
+def icp_similarity(points: np.ndarray, reference: np.ndarray, distances: tuple[float, ...]) -> np.ndarray:
     """4x4 similarity (rotation, translation, scale) fitting points onto reference points.
 
     Coarse-to-fine point-to-point ICP (Besl and McKay, TPAMI 1992) with Umeyama
@@ -103,22 +101,22 @@ def icp_similarity(points: np.ndarray, reference: np.ndarray,
     estimation = o3d.pipelines.registration.TransformationEstimationPointToPoint(with_scaling=True)
     for distance in distances:
         transform = o3d.pipelines.registration.registration_icp(
-            source, target, distance, transform, estimation).transformation
+            source, target, distance, transform, estimation
+        ).transformation
     return transform
 
 
-def refine_alignment(points: np.ndarray, reference: np.ndarray,
-                     distances: tuple[float, ...]) -> tuple[np.ndarray, float]:
+def refine_alignment(
+    points: np.ndarray, reference: np.ndarray, distances: tuple[float, ...]
+) -> tuple[np.ndarray, float]:
     """Coarse-to-fine scaled ICP of points onto reference points; returns (points, scale)."""
     transform = icp_similarity(points, reference, distances)
     scale = float(np.cbrt(np.linalg.det(transform[:3, :3])))
     return points @ transform[:3, :3].T + transform[:3, 3], scale
 
 
-def evaluate(mesh_path: Path, reference_path: Path, trajectory: Path,
-             pose_dir: Path, samples: int = 200000) -> dict:
-    estimate_center, reference_center, rotation, scale, pose_errors = similarity(
-        trajectory, pose_dir)
+def evaluate(mesh_path: Path, reference_path: Path, trajectory: Path, pose_dir: Path, samples: int = 200000) -> dict:
+    estimate_center, reference_center, rotation, scale, pose_errors = similarity(trajectory, pose_dir)
     mesh = o3d.io.read_triangle_mesh(str(mesh_path))
     reference = o3d.io.read_triangle_mesh(str(reference_path))
     if not len(mesh.triangles) or not len(reference.vertices):
@@ -133,12 +131,13 @@ def evaluate(mesh_path: Path, reference_path: Path, trajectory: Path,
     # median, a floor that hid real gains below it.
     surface_distance = o3d.t.geometry.RaycastingScene()
     surface_distance.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(reference))
-    to_surface = lambda query: surface_distance.compute_distance(
-        o3d.core.Tensor(query.astype(np.float32))).numpy().astype(np.float64)
+    to_surface = lambda query: (
+        surface_distance.compute_distance(o3d.core.Tensor(query.astype(np.float32))).numpy().astype(np.float64)
+    )
     accuracy = to_surface(points)
     coverage = cKDTree(points).query(vertices, workers=-1)[0]
     surface = np.asarray(reference.sample_points_uniformly(400000).points)
-    shaped, scale = refine_alignment(points, surface, (.01, .003))
+    shaped, scale = refine_alignment(points, surface, (0.01, 0.003))
     shape_accuracy = to_surface(shaped)
     # Balanced scores after shape alignment: precision (our surface near the reference),
     # recall (reference surface near ours) and their F-score, the usual way to judge an
@@ -148,11 +147,15 @@ def evaluate(mesh_path: Path, reference_path: Path, trajectory: Path,
     for millimetres in (1, 2):
         precision = float(np.mean(shape_accuracy < millimetres / 1000))
         recall = float(np.mean(shape_recall_distance < millimetres / 1000))
-        fscores.update({f'precision_{millimetres}mm_pct': precision * 100, f'recall_{millimetres}mm_pct': recall * 100,
-                        f'fscore_{millimetres}mm_pct': 200 * precision * recall / max(precision + recall, 1e-12)})
+        fscores.update(
+            {
+                f'precision_{millimetres}mm_pct': precision * 100,
+                f'recall_{millimetres}mm_pct': recall * 100,
+                f'fscore_{millimetres}mm_pct': 200 * precision * recall / max(precision + recall, 1e-12),
+            }
+        )
     faces = np.asarray(mesh.triangles)
-    edges = np.sort(np.concatenate((faces[:, [0, 1]], faces[:, [1, 2]],
-                                    faces[:, [2, 0]])), axis=1)
+    edges = np.sort(np.concatenate((faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]])), axis=1)
     _, edge_counts = np.unique(edges, axis=0, return_counts=True)
     return {
         'localized_frames': len(pose_errors),
@@ -161,7 +164,7 @@ def evaluate(mesh_path: Path, reference_path: Path, trajectory: Path,
         'sampled_points': samples,
         'mesh_to_reference_median_mm': float(np.median(accuracy) * 1000),
         'mesh_to_reference_p90_mm': float(np.percentile(accuracy, 90) * 1000),
-        'reference_vertices_within_10mm_pct': float(np.mean(coverage < .01) * 100),
+        'reference_vertices_within_10mm_pct': float(np.mean(coverage < 0.01) * 100),
         'shape_median_mm': float(np.median(shape_accuracy) * 1000),
         'shape_p90_mm': float(np.percentile(shape_accuracy, 90) * 1000),
         'size_error_pct': (1 / scale - 1) * 100,
@@ -180,8 +183,7 @@ def main() -> None:
     parser.add_argument('--samples', type=int, default=200000)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    summary = evaluate(args.mesh, args.reference, args.trajectory,
-                       args.pose_dir, args.samples)
+    summary = evaluate(args.mesh, args.reference, args.trajectory, args.pose_dir, args.samples)
     result = json.dumps(summary, indent=2) + '\n'
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

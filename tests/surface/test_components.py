@@ -1,4 +1,5 @@
 """orient_faces winds faces as libigl's bfs_orient does, without its memory."""
+
 import igl
 import numpy as np
 import open3d as o3d
@@ -9,15 +10,16 @@ from recon.surface.components import orient_faces
 def test_orient_faces_matches_bfs_orient():
     sphere = np.asarray(o3d.geometry.TriangleMesh.create_sphere(1, 30).triangles).astype(np.int64)
     box = np.asarray(o3d.geometry.TriangleMesh.create_box().subdivide_midpoint(2).triangles).astype(np.int64)
-    fin = np.array([[0, 1, 1000], [1, 0, 1001], [0, 1, 1002]])                 # an edge with three faces
+    fin = np.array([[0, 1, 1000], [1, 0, 1001], [0, 1, 1002]])  # an edge with three faces
     faces = np.vstack([box + 2000, sphere, fin])
-    flipped = np.random.default_rng(1).random(len(faces)) < .4
+    flipped = np.random.default_rng(1).random(len(faces)) < 0.4
     faces[flipped] = faces[flipped][:, ::-1]
     assert (orient_faces(faces) == igl.bfs_orient(faces)[0]).all()
 
 
 def test_crop_mesh_matches_open3d_crop():
     from recon.surface.components import crop_mesh
+
     sphere = o3d.geometry.TriangleMesh.create_sphere(1, 40)
     v, f = np.asarray(sphere.vertices), np.asarray(sphere.triangles)
     n = len(v)
@@ -27,7 +29,7 @@ def test_crop_mesh_matches_open3d_crop():
     mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(vertices), o3d.utility.Vector3iVector(faces))
     mesh.vertex_colors = o3d.utility.Vector3dVector(np.random.default_rng(0).random((len(vertices), 3)))
     mesh.compute_vertex_normals()
-    box = o3d.geometry.AxisAlignedBoundingBox([-.5, -2, -2], [2, 2, 2])
+    box = o3d.geometry.AxisAlignedBoundingBox([-0.5, -2, -2], [2, 2, 2])
     expected, got = mesh.crop(box), crop_mesh(mesh, box)
     for name in ('vertices', 'triangles', 'vertex_colors', 'vertex_normals'):
         a, b = np.asarray(getattr(expected, name)), np.asarray(getattr(got, name))
@@ -37,6 +39,7 @@ def test_crop_mesh_matches_open3d_crop():
 def test_triangle_components_labels_do_not_depend_on_the_sort():
     from recon.surface.components import triangle_components
     import recon.surface.components as module
+
     faces = np.asarray(o3d.geometry.TriangleMesh.create_box().subdivide_midpoint(3).triangles)
     faces = np.vstack([faces, faces + 1000])
     labels, sizes = triangle_components(faces)

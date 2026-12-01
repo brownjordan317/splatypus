@@ -1,2 +1,1 @@
-"""MobileBrick download and sequence preparation.
-"""
+"""MobileBrick download and sequence preparation."""

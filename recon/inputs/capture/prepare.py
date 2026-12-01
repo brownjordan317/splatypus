@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Prepare an ordered image folder or a video for mask-free full-scene reconstruction."""
+
 from __future__ import annotations
 
 import argparse
@@ -18,8 +19,7 @@ from recon.common.progress import bar
 
 def image_order(path: Path) -> tuple:
     parts = re.split(r'(\d+)', path.stem.lower())
-    return tuple((1, int(part)) if part.isdigit() else (0, part)
-                 for part in parts)
+    return tuple((1, int(part)) if part.isdigit() else (0, part) for part in parts)
 
 
 IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png'}
@@ -48,7 +48,7 @@ def video_frames(video: Path, step: int, start: float | None = None, end: float 
     capture = cv2.VideoCapture(str(video))
     if not capture.isOpened():
         raise ValueError(f'Cannot open video: {video}')
-    fps = capture.get(cv2.CAP_PROP_FPS) or 30.
+    fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
     first = round(start * fps) if start else 0
     last = round(end * fps) if end else None
     best = None
@@ -87,7 +87,7 @@ def write_frame(source, path: Path, max_edge: int, full_path: Path | None = None
     if full_path is not None and not cv2.imwrite(str(full_path), frame, PNG_FAST):
         raise OSError(full_path)
     height, width = frame.shape[:2]
-    factor = min(1., max_edge / max(width, height))
+    factor = min(1.0, max_edge / max(width, height))
     target = (max(1, round(width * factor)), max(1, round(height * factor)))
     if target != (width, height):
         frame = cv2.resize(frame, target, interpolation=cv2.INTER_AREA)
@@ -96,8 +96,15 @@ def write_frame(source, path: Path, max_edge: int, full_path: Path | None = None
     return target
 
 
-def prepare(source: Path, output: Path, max_edge: int = 1200,
-            sample_fps: float = 6., keep_full: bool = True, start: float | None = None, end: float | None = None) -> dict:
+def prepare(
+    source: Path,
+    output: Path,
+    max_edge: int = 1200,
+    sample_fps: float = 6.0,
+    keep_full: bool = True,
+    start: float | None = None,
+    end: float | None = None,
+) -> dict:
     """Resize an image folder, or frames sampled from a video, into a sequence.
 
     With keep_full, unresized copies go to full/ for feature matching, photometric
@@ -115,9 +122,10 @@ def prepare(source: Path, output: Path, max_edge: int = 1200,
             raise ValueError('end must come after start')
         frames = video_frames(source, step, start, end)
     else:
-        images = sorted((path for path in source.iterdir()
-                         if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES),
-                        key=image_order)
+        images = sorted(
+            (path for path in source.iterdir() if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES),
+            key=image_order,
+        )
         if len(images) < 3:
             raise ValueError(f'Need at least three images in {source}')
         step = None
@@ -135,12 +143,17 @@ def prepare(source: Path, output: Path, max_edge: int = 1200,
     pending = deque()
     # Decoding, resizing, and PNG encoding release the GIL, so threads overlap them.
     with ThreadPoolExecutor(workers) as pool:
-        for index, (label, source_frame) in enumerate(
-                bar(frames, desc='Preparing frames', unit='frame')):
+        for index, (label, source_frame) in enumerate(bar(frames, desc='Preparing frames', unit='frame')):
             labels.append(label)
-            pending.append(pool.submit(write_frame, source_frame,
-                                       frame_dir / f'{index:08d}.png', max_edge,
-                                       full_dir / f'{index:08d}.png' if keep_full else None))
+            pending.append(
+                pool.submit(
+                    write_frame,
+                    source_frame,
+                    frame_dir / f'{index:08d}.png',
+                    max_edge,
+                    full_dir / f'{index:08d}.png' if keep_full else None,
+                )
+            )
             # Bound decoded video frames held in memory.
             while len(pending) > 2 * workers:
                 sizes.append(pending.popleft().result())
@@ -157,12 +170,17 @@ def prepare(source: Path, output: Path, max_edge: int = 1200,
     for index, label in enumerate(labels):
         (mask_dir / f'{index:08d}.png').write_bytes(mask_png.tobytes())
         mapping.append({'frame': index, 'source': label})
-    report = {'source': str(source.resolve()), 'frames': len(mapping),
-              'size': list(size), 'max_edge': max_edge, 'video_step': step,
-              'video_window_s': [start, end] if step is not None else None,
-              'calibration': 'estimated by COLMAP',
-              'masks': 'all-white compatibility masks for full-scene depth',
-              'mapping': mapping}
+    report = {
+        'source': str(source.resolve()),
+        'frames': len(mapping),
+        'size': list(size),
+        'max_edge': max_edge,
+        'video_step': step,
+        'video_window_s': [start, end] if step is not None else None,
+        'calibration': 'estimated by COLMAP',
+        'masks': 'all-white compatibility masks for full-scene depth',
+        'mapping': mapping,
+    }
     (output / 'sequence.json').write_text(json.dumps(report, indent=2) + '\n')
     return {key: value for key, value in report.items() if key != 'mapping'}
 
@@ -172,11 +190,9 @@ def main() -> None:
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--max-edge', type=int, default=1200)
-    parser.add_argument('--sample-fps', type=float, default=6.,
-                        help='Frames per second kept from a video source')
+    parser.add_argument('--sample-fps', type=float, default=6.0, help='Frames per second kept from a video source')
     args = parser.parse_args()
-    print(json.dumps(prepare(args.source, args.output, args.max_edge,
-                             args.sample_fps), indent=2))
+    print(json.dumps(prepare(args.source, args.output, args.max_edge, args.sample_fps), indent=2))
 
 
 if __name__ == '__main__':

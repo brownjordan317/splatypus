@@ -1,4 +1,5 @@
 """The fusion's photometry-free combination rules."""
+
 import numpy as np
 
 
@@ -18,16 +19,16 @@ def combine(stack, present, rule):
 
 
 def test_mean_averages_the_candidates_that_are_present():
-    stack = np.array([[[2., 4.]], [[4., 8.]]], np.float32)
+    stack = np.array([[[2.0, 4.0]], [[4.0, 8.0]]], np.float32)
     present = np.ones_like(stack, bool)
-    assert np.allclose(combine(stack, present, 'mean'), [[3., 6.]])
+    assert np.allclose(combine(stack, present, 'mean'), [[3.0, 6.0]])
 
 
 def test_a_missing_candidate_is_ignored_rather_than_counted_as_zero():
-    stack = np.array([[[2., 4.]], [[0., 8.]]], np.float32)
+    stack = np.array([[[2.0, 4.0]], [[0.0, 8.0]]], np.float32)
     present = np.array([[[True, True]], [[False, True]]])
     # The first pixel has only one candidate, so it keeps that depth instead of being halved.
-    assert np.allclose(combine(stack, present, 'mean'), [[2., 6.]])
+    assert np.allclose(combine(stack, present, 'mean'), [[2.0, 6.0]])
 
 
 def test_a_pixel_no_candidate_covers_becomes_zero_not_nan():
@@ -38,7 +39,7 @@ def test_a_pixel_no_candidate_covers_becomes_zero_not_nan():
 
 
 def test_median_resists_one_wild_candidate_where_the_mean_does_not():
-    stack = np.array([[[10.]], [[10.4]], [[90.]]], np.float32)
+    stack = np.array([[[10.0]], [[10.4]], [[90.0]]], np.float32)
     present = np.ones_like(stack, bool)
     assert np.allclose(combine(stack, present, 'median'), [[10.4]])
     assert combine(stack, present, 'mean')[0, 0] > 30

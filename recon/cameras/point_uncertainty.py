@@ -1,5 +1,4 @@
-"""Per-point depth uncertainty of the camera solve's sparse points, in closed form (2026-11-12; the user: the most efficient
-per-point uncertainty - the covariance a Kalman filter would carry, here from bundle adjustment's own geometry).
+"""Per-point depth uncertainty of the camera solve's sparse points, in closed form.
 
 With the cameras held fixed, a point's covariance is sigma^2 (sum_i J_i^T J_i)^-1, J_i the 2x3 Jacobian of its projection in
 observing view i (u = f x/z + cx, v = f y/z + cy, c = R X + t), sigma its own mean reprojection error (as COLMAP reports it).

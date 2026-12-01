@@ -2,7 +2,7 @@
 """Remove specular highlights from a capture, frame by frame, using the other frames as evidence.
 
 A single-image highlight remover (e.g. TSHRNet, Fu et al., ICCV 2023) has to guess whether a bright patch is a
-reflection or a bright material, and on LEGO it guesses wrong: it greys white bricks (docs/PIPELINE.md). A video
+reflection or a bright material, and on LEGO it guesses wrong: it greys white bricks. A video
 does not have to guess. A highlight is view-dependent - it moves across the surface as the camera moves, so a
 surface point is bright in a few frames and its own colour in the rest - while a white brick is white in every
 frame. This is the classic multi-view separation (Lin et al., "Diffuse-Specular Separation and Depth Recovery

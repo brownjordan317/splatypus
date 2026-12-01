@@ -2,7 +2,7 @@
 
 The fused scene meshes sample the surface at half the best view's pixel footprint (the sampling rule of the TSDF), so
 flat walls and ground carry as many faces as detail: Tanks and Temples Barn has 253M faces, more than desktop viewers
-(and nvdiffrast's rasteriser, in Gomez et al.'s virtual-scanning evaluation) can load (2026-11-16, the user). Steps:
+(and nvdiffrast's rasteriser, in Gomez et al.'s virtual-scanning evaluation) can load. Steps:
 
 1. Trim (with --model and --trajectory): background the cameras are not aimed at (`look_at_keep`).
 2. Exact cleanup: degenerate faces (a repeated corner) and duplicate faces (the same three corners) are dropped.
@@ -11,14 +11,14 @@ flat walls and ground carry as many faces as detail: Tanks and Temples Barn has 
    collapse costing more than the region's pixel footprint squared (2 x its median edge, NYQUIST 0.5 in
    recon.surface.tsdf). pyfqmr's quadric error sums squared distances over every merged plane, so the surface moves far
    less than a footprint: measured p99 0.13-0.15 tau on Truck and Ignatius. A bound from the surface's own scatter was
-   tried and dropped (2026-11-16, docs/LOG.md): the fused surface is smoother than the footprint bound's displacement.
+   tried and dropped (2026-11-16): the fused surface is smoother than the footprint bound's displacement.
 4. Unseen shells (with the cameras): connected pieces no camera ray reaches at the working resolution (walls the
    TSDF leaves inside closed objects) are dropped whole; a piece with any seen face stays whole, so no hole opens.
 
 Vertex colours are carried over from the nearest original vertex. Peak memory follows the chunk, not the mesh.
 
 Peer scoring: the 2DGS-variant Tanks and Temples metric samples vertices and face centres, so a lighter mesh scores
-lower recall there; Gomez et al.'s uniform evaluation is density-invariant (docs/LOG.md 2026-11-16).
+lower recall there; Gomez et al.'s uniform evaluation is density-invariant.
 
     python3 -m recon.surface.simplify MESH.ply [--model SPARSE_TXT --trajectory TRAJECTORY.csv] [--output MESH_light.ply]
 """
@@ -138,7 +138,7 @@ def look_at_keep(xyz, model: Path, trajectory: Path, chunk: int = 1_000_000, mes
     c is the point nearest every optical axis; camera i keeps what lies in its image up to its distance d_i to c along
     its axis. The object's far side is kept by the cameras on the other side; background behind or beside the object,
     beyond every camera's look-at distance, is dropped. On the four Tanks and Temples development scenes it removed
-    5-32% of the faces and no scored surface (F unchanged; docs/LOG.md). When the axes are near parallel (a facade
+    5-32% of the faces and no scored surface (F unchanged). When the axes are near parallel (a facade
     shot from one side) c is far away and nothing is trimmed. Vertex chunks run on half the cores (Ignatius: 143 s in
     one process, 2026-11-16)."""
     from recon.common.camera import frame_intrinsics

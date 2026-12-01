@@ -126,7 +126,7 @@ def voxel_keys(points: np.ndarray, origin: np.ndarray, size: float) -> np.ndarra
 def scaled_keys(points: np.ndarray, origin: np.ndarray, base: float, levels: np.ndarray) -> np.ndarray:
     """One integer per 3D patch whose size varies per point: level L is a cube base * 2^L wide. Patches of different
     levels never pool together."""
-    size = base * 2. ** levels[:, None]
+    size = base * 2.0 ** levels[:, None]
     cells = np.floor((points - origin) / size).astype(np.int64)
     return (levels.astype(np.int64) << 60) | (cells[:, 0] << 40) | (cells[:, 1] << 20) | cells[:, 2]
 

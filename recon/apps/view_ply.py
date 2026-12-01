@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Open a mesh or point cloud in a native viewer, in its own colours.
 
-    make view_ply PLY=runs/tnt_diag/fix/Barn_cvplanar_freea0.5/mesh/scene.ply
+    make view_ply PLY=runs/scans/capture/mesh/scene.ply
     python3 -m recon.apps.view_ply path/to/file.{ply,glb,obj} [--open3d]
 
 PLY files open in CloudCompare when it is installed (2026-11-16): it stores a mesh compactly, so the full leak-free

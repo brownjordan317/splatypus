@@ -3,7 +3,7 @@
 
 Each depth stage (recon.depth.monocular.moge, recon.depth.multiview.vggt, recon.depth.multiview.da3) runs as its own
 process in the pipeline, so every run pays Python start-up, CUDA initialisation and the model's weights loading
-again - about 20 s of a scan's depth stages, against 30 s of inference (docs/PIPELINE.md). Here the stages run as
+again - about 20 s of a scan's depth stages, against 30 s of inference. Here the stages run as
 jobs in one process instead, model by model: every queued MoGe job, then every VGGT job, then every DA3 job.
 A model is loaded for the first job that needs it, reused by every later job with the same weights, and dropped
 - deleted and its CUDA cache released - after the last queued job that needs it, before the next model loads.

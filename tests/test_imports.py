@@ -1,6 +1,6 @@
-"""Every `from recon... import name` in the code, tests, experiments and paper scripts resolves, including imports inside
-functions, which run only when that code path does (2026-11-30: a cleanup removed `consensus.scaled_keys` while
-`specular_objects` still imported it inside a function, and only a full run found out)."""
+"""Every `from recon... import name` in the code and tests resolves, including imports inside functions, which run only
+when that code path does (a removed helper still imported inside a function is otherwise found only by a full run)."""
+
 import ast
 from pathlib import Path
 
@@ -26,8 +26,7 @@ def module_names(module: str) -> set[str] | None:
 
 
 def test_every_recon_import_resolves():
-    files = [*ROOT.joinpath('recon').rglob('*.py'), *ROOT.joinpath('tests').rglob('*.py'),
-             *ROOT.joinpath('experiments').glob('*.py'), *ROOT.joinpath('paper', 'scripts').glob('*.py')]
+    files = [*ROOT.joinpath('recon').rglob('*.py'), *ROOT.joinpath('tests').rglob('*.py')]
     unresolved = []
     for file in files:
         for node in ast.walk(ast.parse(file.read_text())):

@@ -151,7 +151,7 @@ def close_by_winding(a) -> None:
     threshold = a.threshold
     interior = float(np.median(winding[deep])) if deep.sum() > 100 else float('nan')
     # The whole method rests on the winding number separating inside from outside. Measured on all 18
-    # scenes of the current pipeline (docs/PIPELINE.md): castle 0.230, bridge 0.232, convertible 0.236,
+    # scenes of the current pipeline: castle 0.230, bridge 0.232, convertible 0.236,
     # boat 0.289, colosseum 0.333, ferrari 0.392, porsche 0.432 fall below the gate; audi 0.577 through
     # cabin 0.848 pass. Below about 0.5 the field smears, the sign goes
     # wrong over whole regions and the output is a blob, not a surface - convertible's official F1 falls

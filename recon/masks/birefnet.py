@@ -61,7 +61,7 @@ def widen(mask: np.ndarray, pixels: int, width: int = REFERENCE_WIDTH) -> np.nda
     """Grow a mask by `pixels`, scaled to the frame width so the margin is the same share of the object.
 
     Reconstruction is far more forgiving of a mask that is slightly too generous than of one slightly too
-    tight (measured on jeep with the depth held fixed, docs/PIPELINE.md): eroding the masks by 2 px costs
+    tight (measured on jeep with the depth held fixed): eroding the masks by 2 px costs
     12.6 points of official F1@2.5 and by 10 px costs 59, while dilating by 2 px gains 0.2 and by 10 px
     costs 0.8. The reason is visible in the shape median, which barely moves either way - erosion does not
     distort the surface, it deletes it, and the mask vote and the TSDF's weighting already discard surplus

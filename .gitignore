@@ -11,7 +11,5 @@ CLAUDE.md
 # The pipeline's own model dependencies are pinned pip packages in requirements.txt.
 third_party/
 scans/
-# Re-renderable figure panels (paper/scripts/handheld.sh); LaTeX build output is ignored in paper/.gitignore
-paper/figures/handheld/raw/
 # OpenMVS logs written to the working directory
 RefineMesh-*.log

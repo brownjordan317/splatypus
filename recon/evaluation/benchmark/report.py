@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Write docs/REPORT.md, the results report, from the finished runs.
+"""Write runs/REPORT.md, the results report, from the finished runs.
 
     python3 -m recon.evaluation.benchmark.report            # or: make report
 
-Every number comes from the run folders listed in docs/PIPELINE.md ("Runs and
-data layout"), except the published results, which are constants below with
+Every number comes from the run folders named below, except the published results, which are constants below with
 their sources. Sections whose runs are missing or unfinished are marked pending,
 so the report can be regenerated at any point and fills in as runs complete.
 """
@@ -337,7 +336,7 @@ def ablation_section() -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--output', type=Path, default=Path('docs/REPORT.md'))
+    parser.add_argument('--output', type=Path, default=Path('runs/REPORT.md'))
     args = parser.parse_args()
     lines = [
         '# Results report',

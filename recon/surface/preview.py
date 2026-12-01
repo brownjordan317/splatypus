@@ -8,7 +8,7 @@ different cells. The voxel is chosen from the mesh itself to reach the requested
 inverse square of the cell size, so one measured pass corrects the first guess.
 
 Scoring always uses the full mesh: the Tanks and Temples metric samples vertices and face centres, so a coarser mesh
-loses recall (docs/LOG.md, 2026-11-15).
+loses recall.
 
     python3 -m recon.surface.preview MESH.ply [--faces 5000000] [--output MESH_preview.ply]
 """

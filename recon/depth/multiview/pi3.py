@@ -11,7 +11,7 @@ capture and together they cover every frame. One global scale per group, from it
 (Umeyama, TPAMI 1991), keeps that agreement; fitting each frame on its own would not. --order picks interleaved passes
 (the default), consecutive runs or reversed runs, so the same capture can be read in several orders and compared. Photos are read at full resolution and
 resized once to π³'s input size. Writes <frame>_grounded.npy on the working grid and candidate.json.
-Promoted from runs/tnt_diag/ff_depth.py. Runs in the main environment with third_party/pi3 on the path.
+Runs in the main environment with third_party/pi3 on the path.
 """
 
 from __future__ import annotations

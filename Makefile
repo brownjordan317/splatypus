@@ -105,7 +105,7 @@ SCAN_FPS ?= 6
 # per frame); SCAN_COMPLETE_MASKS=1 fills in parts they miss with BiRefNet, SCAN_REFINE_MASKS=1
 # refines their edges with SAM-HQ. SCAN_SCENE=1 skips masks and reconstructs the whole scene.
 # Automatic masks are grown slightly: a mask 2 px too tight costs 12.6 points of MobileBrick F1 while one
-# 10 px too loose costs 0.8 (docs/PIPELINE.md). Scaled to the frame width; 0 turns it off.
+# 10 px too loose costs 0.8. Scaled to the frame width; 0 turns it off.
 SCAN_MASK_DILATE ?= 2
 SCAN_MASKS ?=
 SCAN_MASK_COMMAND ?=
@@ -145,10 +145,10 @@ DA3_RES ?= 756
 # sizes its own window to the free memory, so a higher resolution needs no hand-chosen window:
 # DA3_RES=1008 lowers the median depth error on every development scene (jeep -16%, audi -9%,
 # convertible -7%, big_ben -2%) for about 1.5x the stage's time, and picks a window of 9 where that
-# measurement used 8 (docs/PIPELINE.md).
+# measurement used 8.
 # Regions for the depth grounding's affine fit (1 = one global fit per frame, the long-standing
 # behaviour). A frame holding both a near and a far surface cannot be served by a single affine, which is
-# what costs an unmasked object run its thin surface (docs/PIPELINE.md); scenes have the widest range of
+# what costs an unmasked object run its thin surface; scenes have the widest range of
 # all. Passed to every depth stage.
 GROUNDING_REGIONS ?= 1
 GROUNDING_ARG = --grounding-regions $(GROUNDING_REGIONS)
@@ -208,7 +208,7 @@ OBJECT_DEPTH_INPUT := $(if $(GEOMETRIC),$(GEOMETRIC_DEPTH),$(PRE_GEOMETRIC_DEPTH
 # GAUSSIAN=1 (make refine-gaussian): our planar-Gaussian refinement, a per-scene optimiser that fits Gaussians to
 # every photo and re-exports depth (recon/depth/gaussian_refine.py, needs the gsplat venv: make setup-gaussian).
 # It seeds from the first pass's checked depth and point clouds, so it runs after them and the object mesh is
-# rebuilt from its depth. Measured better than the PGSR baseline on 17 of 18 MobileBrick scenes (docs/PIPELINE.md).
+# rebuilt from its depth. Measured better than the PGSR baseline on 17 of 18 MobileBrick scenes.
 GAUSSIAN_PYTHON ?= $(HOME)/.venvs/me566-pgsr/bin/python
 GAUSSIAN_DEPTH := $(DEPTH_ROOT)/gaussian
 GAUSSIAN_ARGS ?=
@@ -230,7 +230,7 @@ ASSET_MESH ?= $(WATERTIGHT_MESH)
 # The closed mesh carries several times the open one's faces (jeep 307,872 against 54,835), so at a fixed
 # atlas each face gets a fraction of the texels and the texture goes soft. Decimating first trades a
 # little coverage for detail: at 4096 px, 300k faces gave 1.36% of the surface unpainted at Laplacian
-# sharpness 12.3, 100k gave 2.04% at 14.0 and 60k 2.13% at 16.0 (docs/PIPELINE.md).
+# sharpness 12.3, 100k gave 2.04% at 14.0 and 60k 2.13% at 16.0.
 ASSET_MAX_FACES ?= 100000
 ASSET_GLB := $(MESHES)/asset.glb
 AGREEMENT_DEPTH := $(if $(ADAPTING),$(ADAPTED_DA3_DEPTH),$(DA3_DEPTH))
@@ -240,7 +240,7 @@ OBJECT_MESH := $(WORK)/object.ply
 # The object surface comes from a fine TSDF over the object's box (OBJECT_TSDF=fine, default since 2026-11-08):
 # recon.surface.tsdf at 0.003 map units (about 0.3 mm on DTU) inside the object landmarks' box, then strong
 # denoising. The coarse grid blurred detail the depth has (DTU dev Chamfer 0.647 -> 0.558, 1.225 -> 0.943, 1.579 ->
-# 1.317 mm; thin parts and creases right by eye; the user's eye preferred it). OBJECT_TSDF=weighted is the earlier
+# 1.317 mm; thin parts and creases right by eye). OBJECT_TSDF=weighted is the earlier
 # confidence-weighted object TSDF (recon.surface.weighted_tsdf, VGGT-DA3 agreement x viewing angle, about 2 mm on
 # DTU); OBJECT_TSDF=scene extracts the object from the scene TSDF.
 OBJECT_TSDF ?= fine
@@ -262,11 +262,11 @@ OBJECT_SOURCE_MESH := $(if $(filter weighted,$(OBJECT_TSDF)),$(WEIGHTED_OBJECT_M
 FINAL_MESH := $(MESHES)/object.ply
 # Feature-preserving denoising (recon.surface.denoise) after cleanup: flat panels lose the millimetre bumps of
 # view-to-view disagreement while creases and studs stay. Chosen by eye (official and shape within +-0.15 and
-# +-0.01 on dev, docs/PIPELINE.md); DENOISE= keeps the cleaned mesh as it is. Chunked on the GPU since 2026-11-25, so
+# +-0.01 on dev); DENOISE= keeps the cleaned mesh as it is. Chunked on the GPU since 2026-11-25, so
 # memory stays linear in the mesh (the first version's face-pair table did not fit Tanks and Temples Truck, 110M faces).
 DENOISE ?= 1
 # The fine mesh is denoised strongly (spatial 3, 15 normal / 30 vertex iterations): ties plain on Chamfer within
-# 0.002 mm and is the look the user chose; the coarse meshes keep the defaults.
+# 0.002 mm and is smoother by eye; the coarse meshes keep the defaults.
 DENOISE_ARGS ?= $(if $(filter fine,$(OBJECT_TSDF)),--spatial 3 --normal-iterations 15 --vertex-iterations 30,)
 CLEAN_MESH := $(WORK)/object_clean.ply
 # Textured copy of the object mesh (photos projected onto a UV atlas) for viewing; TEXTURE= skips it.
@@ -346,7 +346,7 @@ help:
 	@echo 'make construct path        Full pipeline on your own image folder or video; BiRefNet masks the'
 	@echo '                           object unless you bring SCAN_MASKS=dir or SCAN_MASK_COMMAND=...'
 	@echo '                           (SCAN_SCENE=1: whole scene, no masks)'
-	@echo 'make report                Write docs/REPORT.md from the finished runs'
+	@echo 'make report                Write runs/REPORT.md from the finished runs'
 	@echo 'make view_ply PLY=f.ply     Open a mesh or point cloud: CloudCompare for .ply (full size), Open3D otherwise or OPEN3D=1'
 	@echo 'make test                  Run first-party tests'
 	@echo 'Options: SCENE=london_bus  DATA=runs/real/dtu_dataset SEQ_ROOT=runs/real/dtu_benchmark (DTU)'
@@ -394,7 +394,7 @@ $(SRC_SEQ)/sequence.json: $(DATA)/$(SCENE)/image
 	$(if $(IS_DTU),@echo 'DTU is prepared once with: make prepare-dtu' && false,$(PYTHON) -m recon.inputs.mobilebrick.prepare --source $(DATA) --output $(SEQ_ROOT))
 
 # DTU (NeuS/IDR release, reference scans and evaluation masks) under DTU_SOURCE.
-DTU_SOURCE ?= /media/megrad/Data_Storage1/datasets/dtu
+DTU_SOURCE ?= datasets/dtu
 prepare-dtu:
 	@$(call stage,Preparing DTU)
 	$(Q)$(PYTHON) -m recon.inputs.dtu.prepare --source $(DTU_SOURCE) --data $(DTU_SOURCE)/converted --output runs/real/dtu_benchmark
@@ -578,8 +578,8 @@ refine-gaussian: $(GAUSSIAN_DEPTH)/hybrid_depth.json
 	rm -f $(SCENE_MESH) $(OBJECT_MESH) $(CLEAN_MESH) $(FINAL_MESH) $(FINAL_SCENE) $(FINAL_SCENE_LIGHT) $(SCENE_POINTS) $(OBJECT_POINTS) $(METRICS)/object.json
 	$(MAKE) reconstruct SCENE=$(SCENE) RUN=$(RUN) MASKS=$(MASKS) OBJECT_DEPTH_INPUT=$(abspath $(GAUSSIAN_DEPTH))
 
-# The final recipe (make recipe; construct's default since 2026-11-24): the development recipe of docs/PIPELINE.md
-# ("Final recipe") as stages, after the first pass's depth and point clouds and without its meshes:
+# The final recipe (make recipe; construct's default since 2026-11-24): the development recipe
+# as stages, after the first pass's depth and point clouds and without its meshes:
 #   consensus check of the fused depth -> pi3 seed -> plane search -> expected-export Gaussian pass (only to give the
 #   outlines a depth map) -> SAM 3 outlines (detect, link, verify) -> covisible plane search -> default Gaussian pass
 #   -> the meshes rebuilt from its depth (as refine-gaussian). Depth is kept until the meshes are built, then pruned
@@ -591,10 +591,10 @@ RECIPE_IMAGES ?= $(FUSION_IMAGES)
 RECIPE_FRAMES ?= $(SEQ)/frames
 # The plane search the outline pass starts from: j_seed_cv (default since 2026-11-25: the covisible search the final
 # pass uses anyway, so the angle-picked j_seed, 142 s on Truck, is never computed; outlines within retraining noise on
-# every dev run and scan37 Chamfer unchanged, docs/LOG.md) or j_seed (as developed).
+# every dev run and scan37 Chamfer unchanged) or j_seed (as developed).
 RECIPE_OUTLINE_SEED ?= j_seed_cv
 # Extra Gaussian-pass options for both recipe passes. --fused-ssim (the same SSIM in the fused-ssim kernel, about 4%
-# less training) since 2026-11-25: within noise on every dev run, both protocols (docs/LOG.md); --selective-adam cost
+# less training) since 2026-11-25: within noise on every dev run, both protocols; --selective-adam cost
 # Caterpillar 4-5 F on both protocols and is not used.
 RECIPE_PASS_ARGS ?= --fused-ssim
 RECIPE_FINAL_ARGS ?= --export expected --prior-weight 1 --point-trust 500 --trust-fade 0 --iterations 10000 --neighbour-select covisible
@@ -653,7 +653,7 @@ $(DEPTH_ROOT)/final/hybrid_depth.json: $(DEPTH_ROOT)/j_seed_cv/candidate.json $(
 # Evidence anchor (recon.depth.anchor): the final depth kept only where the checked evidence the fit started from (j_seed_cv)
 # supports it, so sky and textureless background no longer leave the pass's run-to-run sheets (Barn's six draws: spread
 # 12.7 -> 1.3 F). On for whole-scene captures (OBJECT_TSDF=scene, as make construct --scene sets), off for masked objects,
-# where it cost DTU scan37 3% (user, 2026-11-25: option a; docs/LOG.md 2026-11-24). RECIPE_ANCHOR=1 / RECIPE_ANCHOR= overrides.
+# where it cost DTU scan37 3%. RECIPE_ANCHOR=1 / RECIPE_ANCHOR= overrides.
 RECIPE_ANCHOR ?= $(if $(filter scene,$(OBJECT_TSDF)),1,)
 RECIPE_MESH_DEPTH = $(RECIPE_DEPTH)/$(if $(RECIPE_ANCHOR),final_anc,final)
 $(DEPTH_ROOT)/final_anc/hybrid_depth.json: $(DEPTH_ROOT)/final/hybrid_depth.json $(DEPTH_ROOT)/j_seed_cv/candidate.json
@@ -781,7 +781,7 @@ evaluate-dtu: $(EVAL_MESH)
 	$(Q)$(PYTHON) -m recon.evaluation.metrics.pose_auc $(TRAJECTORY) $(DATA)/$(SCENE)/pose --output $(METRICS)/pose_auc.json > /dev/null
 	$(PRUNE)
 
-# Results report from the finished runs (published comparisons, latency, ablations): docs/REPORT.md.
+# Results report from the finished runs (published comparisons, latency, ablations): runs/REPORT.md.
 report:
 	$(PYTHON) -m recon.evaluation.benchmark.report
 

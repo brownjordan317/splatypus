@@ -3,7 +3,7 @@
 
 Texturing from the photos alone leaves surface blank wherever every photo sees it at a grazing angle,
 is occluded, or never looks at it: on jeep about 8% of on-surface texels end up with no colour, against
-only 1.1% of the surface that no view observed at all (docs/PIPELINE.md). The photos' coverage, not the
+only 1.1% of the surface that no view observed at all. The photos' coverage, not the
 capture's, is the limit.
 
 The optimiser has already fitted a view-dependent radiance model to every photo, so it can be asked for

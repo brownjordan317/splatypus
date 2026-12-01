@@ -2,7 +2,7 @@
 """Feature-preserving mesh denoising: bilateral normal filtering, then vertices moved to match the normals.
 
 Fused depth carries a millimetre of view-to-view disagreement, so flat panels come out covered in small bumps and
-pits (docs/PIPELINE.md), and Taubin smoothing removes them only by also rounding every crease. Bilateral
+pits, and Taubin smoothing removes them only by also rounding every crease. Bilateral
 filtering of face normals (Zheng, Fu, Au and Tai, "Bilateral Normal Filtering for Mesh Denoising", IEEE TVCG
 2011; reimplemented here from the paper) averages each face's normal with its neighbours', weighted both by
 distance and by how alike the normals already are, so faces across a crease barely mix: flat regions flatten

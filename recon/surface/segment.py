@@ -5,7 +5,7 @@ Scene-first reconstruction fuses everything the cameras saw, with no mask anywhe
 be extracted afterwards. The masks become supervision for a 3D labelling instead of an authority over
 which pixels each stage may use: a mask that clips the object in one frame is outvoted by the others
 rather than deleting that surface, which is what costs object mode 12.6 official points for a 2 px
-erosion (docs/PIPELINE.md).
+erosion.
 
 Each Gaussian of the fit is labelled in closed form (`recon.depth.gaussian_refine.solve_labels`, after
 FlashSplat): the rendered mask is linear in the labels, so a Gaussian is foreground when its alpha-blending
@@ -33,7 +33,7 @@ def vertex_scores(vertices: np.ndarray, means: np.ndarray, foreground: np.ndarra
     """Foreground score per vertex: an inverse-distance-weighted mean over its nearest Gaussians.
 
     Small parts were the worry here, and averaging is not what loses them: on big_ben, cuts from 1, 2,
-    4 and 8 neighbours all scored within 0.4 F@1 of each other (docs/PIPELINE.md), so the default keeps
+    4 and 8 neighbours all scored within 0.4 F@1 of each other, so the default keeps
     the average for its tolerance of a single mislabelled Gaussian.
     """
     from scipy.spatial import cKDTree

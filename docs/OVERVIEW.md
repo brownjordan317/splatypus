@@ -1,7 +1,7 @@
 # How Splatypus works
 
-A ten-minute tour for someone new to the code. The paper (`paper/main.tex`) explains why each part exists and what it
-is worth; [PIPELINE.md](PIPELINE.md) documents every option; [LOG.md](LOG.md) holds every measurement, dated.
+A ten-minute tour for someone new to the code. The [README](../README.md) has the results and the commands; every
+module's docstring and `--help` document its options.
 
 ## The idea in one paragraph
 
@@ -62,7 +62,7 @@ weighed by two gates: a *static* gate, how well that candidate agrees with itsel
 somewhere loses its vote there instead of dragging the surface off. Nothing in the gates depends on which model made
 the candidate, which is why adding four more networks changed no score beyond noise, removing the plane search cost
 every scene, and a better source (the laser scan) raised the weakest one. Code: `Priors` in
-`recon/depth/gaussian_refine.py`; equation (2) in the paper.
+`recon/depth/gaussian_refine.py`.
 
 ## Adding your own depth model
 
@@ -86,5 +86,4 @@ model" has the exact commands.
 - `recon/`: one package per stage, in pipeline order (`inputs`, `masks`, `cameras`, `depth`, `surface`,
   `evaluation`); every module starts with a docstring saying what it does and what it reads and writes.
 - `Makefile`: the stage graph (`make help` lists the targets).
-- `experiments/README.md`: which script produced each number and figure in the paper.
 - `tests/`: mirrors `recon/`; `make test` runs it.

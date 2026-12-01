@@ -4,8 +4,7 @@
 The Gaussian pass renders a depth at every pixel, sky and textureless regions
 included, where no view found a match. There its depth is wherever the
 background Gaussians settled, which changes from one training run to the next;
-on Tanks and Temples Barn it decided a 12.7 F spread between identical runs
-(docs/LOG.md, 2026-11-24). The cross-view check before fusion cannot catch it:
+on Tanks and Temples Barn it decided a 12.7 F spread between identical runs. The cross-view check before fusion cannot catch it:
 every render of one Gaussian sheet agrees with every other.
 
 Here each fitted pixel is judged against the evidence depth (the checked

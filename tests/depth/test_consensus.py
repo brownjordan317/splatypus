@@ -49,7 +49,7 @@ def test_one_decision_per_voxel_outweighs_a_lone_bad_pixel():
     assert not keep[np.searchsorted(unique, keys[3])]
 
 
-def test_patches_of_different_levels_never_pool():          # scaled_keys is used by recon.depth.specular_objects
-    points = np.array([[.1, .1, .1], [.1, .1, .1]])
-    keys = scaled_keys(points, np.zeros(3), .05, np.array([0, 1]))
+def test_patches_of_different_levels_never_pool():  # scaled_keys is used by recon.depth.specular_objects
+    points = np.array([[0.1, 0.1, 0.1], [0.1, 0.1, 0.1]])
+    keys = scaled_keys(points, np.zeros(3), 0.05, np.array([0, 1]))
     assert keys[0] != keys[1]

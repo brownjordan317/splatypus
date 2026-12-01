@@ -163,7 +163,7 @@ def clip_piece(
     colour), or None if nothing is left: vertices inside the box (bounds inclusive, as Open3D's crop), triangles whose
     three corners are kept, unreferenced vertices dropped. With `outer` (the bounds the tiles partition), triangles
     are kept by centroid instead (`owned`): a triangle crossing a tile border belongs to one tile rather than to neither,
-    which left a strip about a voxel wide along every border (2026-11-25, the user: tiling lines visible)."""
+    which left a strip about a voxel wide along every border."""
     if not len(triangles):
         return None
     if outer is not None:
@@ -569,7 +569,7 @@ def main() -> None:
         'but 30 at a fine one, and 4 won on dev, MobileBrick validation and DTU, 2026-11-02)',
     )
     # centroid since 2026-11-26: every Tanks and Temples dev scene, both protocols, within 0.07 F of inside, and the
-    # border strips (the user's tiling lines) gone by eye (docs/LOG.md).
+    # visible border strips gone by eye.
     parser.add_argument(
         '--seams',
         choices=('inside', 'centroid'),

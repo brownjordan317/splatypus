@@ -736,7 +736,7 @@ class Priors:
         # strongest scale around it: a robust line fit to the anchor depth (the pass's seed) on a ring just outside the
         # segment, re-fitted to the fit's own depth every --prior-realign steps. Trust inside an object is the candidate's
         # cross-view agreement pooled over that object in every photo of it. A window a monocular model gets right in shape but at the wrong depth is moved into its frame; whether it
-        # then earns weight is still decided by its agreement across views (the static gate below). Asked by the user 2026-11-11.
+        # then earns weight is still decided by its agreement across views (the static gate below).
         self.inside = None
         self.aligned = 0
         self.objects = []  # per photo: [(object id, mask, ring)]
@@ -815,7 +815,7 @@ class Priors:
                             self.static[s_, i][mt & (self.depth[s_, i] > 0)] = g
         self.photo_report = None
         if judge != 'geometric':
-            # the photos judge the candidates (asked by the user 2026-11-12): each candidate's patch matching cost against the
+            # the photos judge the candidates: each candidate's patch matching cost against the
             # neighbouring photos decides its gate; inside glass / chrome outlines the photos show reflections, so the
             # geometric gate stays there, as it does where no neighbour sees the pixel
             started = time.time()
@@ -842,7 +842,7 @@ class Priors:
 
     def rejudge(self, views: 'Views', fit: torch.Tensor, tolerance: float) -> tuple[torch.Tensor, dict]:
         """Judge every candidate and the current fit together by the photos, with the fit's geometry deciding which
-        neighbours can see each pixel (2026-11-12, the user: photometric and geometric trust should build each other).
+        neighbours can see each pixel.
 
         The fit (its depth per photo, (N, H, W)) is one more candidate: a candidate the photos rate worse than the fit (or
         than another candidate) loses its pull there, and the fit's own gate, returned per photo, tells point_trust how far
@@ -937,7 +937,7 @@ class Priors:
         error = (rendered[None] - target).abs() / target.clamp(min=1e-6)
         dynamic = torch.exp(-((error.detach() / sigma) ** 2))
         if not self.fit_veto:
-            # no preference for the current fit (user, 2026-11-12: the judge picks the best, no preference for any source):
+            # no preference for the current fit (the best candidate wins, whatever its source):
             # with mutual trust the photos already compare every candidate with the fit, so the fit no longer vetoes them
             dynamic = torch.ones_like(dynamic)
         if self.inside is not None:
@@ -965,7 +965,7 @@ class Priors:
             clipped = torch.where(nv, error, clipped)
         gate = (static * dynamic) * valid
         if self.combine == 'best':
-            # one candidate per pixel (2026-11-27, the user: any depth model should drop in and the pipeline work the same).
+            # one candidate per pixel.
             # With every gated candidate pulling, an added source dilutes the others' share of the normalised pull and drags
             # the fit towards a blend of candidates; here only the candidate with the strongest evidence from its own
             # neighbouring views (the static gate, independent of the current fit) pulls at a pixel, so a new source changes
@@ -989,8 +989,8 @@ def dump_targets(
     user: the judge's rule should not need full reruns to compare). `mean`: the weighted median of the candidates under
     gate = static x dynamic (the minimiser of the pass's weighted L1 pull); `best`: the candidate with the highest static
     gate. The dynamic gate needs the current fit; with FIT_DIR (a trained pass's depth, e.g. the final recipe's) it is
-    computed against that, else taken as 1. Each target goes to OUT/<rule>/<frame>_grounded.npy (0 = no pull); scored
-    against the laser by runs/tnt_diag/gap_trace.py. Returns each candidate's share of the pixels it wins under `best`."""
+    computed against that, else taken as 1. Each target goes to OUT/<rule>/<frame>_grounded.npy (0 = no pull), to be
+    scored against reference depth. Returns each candidate's share of the pixels it wins under `best`."""
     wins = torch.zeros(len(priors.names), dtype=torch.float64)
     calib = calibrate_sources(priors, views, model, tolerance) if model is not None else None
     calib_wins = torch.zeros_like(wins)
@@ -1063,7 +1063,7 @@ def point_trust(
     membrane_gaps: str = 'enclosed',
     photo_gate: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, float]:
-    """Each Gaussian's trust from the whole sequence, and the tolerance it used (asked by the user, 2026-11-11).
+    """Each Gaussian's trust from the whole sequence, and the tolerance it used.
 
     Every photo renders the current model's depth. A Gaussian whose centre projects into a photo is supported there when the
     rendered depth lands on it, and violated when the photo sees past it to something farther. Support only counts where
@@ -1293,7 +1293,7 @@ def photometric_costs(
     best-k aggregation follows multi-view stereo practice (e.g. COLMAP's PatchMatch). Reimplemented, no code copied.
 
     `depth` is (S, N, H, W) or a list of S (N, H, W) maps. With `visible` (the current fit's depth per photo, (N, H, W)),
-    geometry decides which neighbours may judge a pixel (2026-11-12, the user: the two should build each other's trust):
+    geometry decides which neighbours may judge a pixel:
     a neighbour counts only where the point is not hidden behind the fit's surface there (its depth within `tolerance`
     of the fit's, or nearer); the best `best` of those count.
     """
@@ -1534,7 +1534,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help='Also export depth at this many evenly spaced steps after growth stops (the last is the final '
-        'depth) into OUTPUT/snapshots/<step>/, for a snapshot ensemble (runs/tnt_diag/depth_median.py). '
+        'depth) into OUTPUT/snapshots/<step>/, for a snapshot ensemble (a per-pixel median over them). '
         '0 = off',
     )
     group.add_argument(
@@ -1661,7 +1661,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=('surfel', 'planar', 'planar-isotropic'),
         default='planar',
         help='PGSR-style flattened 3D Gaussians with plane depth (default since 2026-11-16: higher Tanks and '
-        'Temples F on every development scene and both protocols, DTU unchanged; docs/LOG.md), 2DGS '
+        'Temples F on every development scene and both protocols, DTU unchanged), 2DGS '
         'surfels, or planar starting round and unrotated as PGSR does from SfM points',
     )
     group.add_argument(
@@ -2038,7 +2038,7 @@ def main() -> None:
         (views.width / 2) ** 2 + (views.height / 2) ** 2
     )
     vignette = vignette_optimiser = None
-    # Structure-from-motion anchors (2026-11-12, the user: feed the classical methods to the judge): every sparse point of the
+    # Structure-from-motion anchors: every sparse point of the
     # camera solve observed in a photo pulls the rendered depth at its pixel toward the point's depth, through a robust Cauchy
     # penalty on the difference in units of the point's own closed-form depth uncertainty (recon.cameras.point_uncertainty,
     # calibrated against the fit), so well-triangulated points pull hard and silhouette outliers cannot dominate. Its scale is

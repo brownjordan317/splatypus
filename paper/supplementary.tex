@@ -140,6 +140,23 @@ on; in a room captured from its middle that point is behind most cameras, so wal
 Meetingroom scores 41.4 instead of 38.9. The remaining wall holes are in both.}
 \end{figure*}
 
+\begin{figure}[h]
+\centering\setlength{\tabcolsep}{1pt}
+\begin{tabular}{@{}cc@{}}
+\footnotesize Ours & \footnotesize PGSR \\
+\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_ours_precision.png} &
+\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_pgsr_precision.png} \\
+\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_ours_recall.png} &
+\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_pgsr_recall.png} \\
+\end{tabular}
+\caption{Meetingroom (test), both with our cameras, from one benchmark camera. Top: each surface coloured by distance to
+the laser scan, blue-grey within $\tau$ (1\,cm), orange to red from $\tau$ to $3\tau$ and beyond. Bottom: the laser scan,
+red where the surface did not come within $\tau$. PGSR's walls and floor look complete but lie mostly beyond $\tau$
+(precision 35\%); ours leaves them open and keeps what it is sure of (62\%). Both miss most of the room (recall 28 and
+31\%).}
+
+\end{figure}
+
 \section*{S3. The DTU defects}
 \begin{figure*}[p]
 \centering

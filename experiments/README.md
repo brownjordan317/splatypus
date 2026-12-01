@@ -38,15 +38,15 @@ several GPU-days.
 | Adding four networks to the final recipe; removing the plane search | `judge_all_final.sh`; `judge_better.sh` (its `noS` arm) |
 | The laser scan as a depth source (perfect and 1% error) | `judge_better.sh`, `judge_better_tail.sh`, `laser_depth.py` |
 | A poor extra candidate is ignored | `judge_agnostic.sh` |
-| Fig. 6, every change tried on the Gaussian pass | `peer_ablate.sh`, then `paper/scripts/ablation_heatmap.py` |
+| Fig. 5, every change tried on the Gaussian pass | `peer_ablate.sh`, then `paper/scripts/ablation_heatmap.py` |
 | Pose-free baseline (VGGT alone) | `posefree.sh`, `vggt_posefree.py` |
 | Timing (photos to trained model, photos to mesh) | `e2e_truck.sh` |
-| Fig. 1, from photographs to a mesh | `paper_journey.sh`, `paper_gs.sh`, `paper_rc.sh` (with `paper/scripts/journey.py`, `render_gaussians.py`) |
-| Fig. 3 and Fig. 4, every stage's depth on one photo; known failures | `stage_figures.sh` (`paper/scripts/stage_panels.py`) |
-| Fig. 5, scale versus shape | `paper/scripts/scale_shape.py` (reads Table I's metrics) |
-| Fig. 7, each stage's depth against the laser | `paper_progress.sh` (`gap_trace.py`), then `paper/scripts/stage_accuracy.py` |
-| Fig. 8, where each method is wrong (Meetingroom) | `paper_errors.sh` (`paper/scripts/error_render.py`) |
-| Fig. 9, the hand-held capture | `paper/scripts/handheld.sh` |
+| Fig. 1, from photographs to a mesh | `paper_journey.sh`, `paper_gs.sh` (`paper_rc.sh` made its hand-held row, removed 2026-12-01) (with `paper/scripts/journey.py`, `render_gaussians.py`) |
+| Fig. 3, every stage's depth on one photo; known failures (supplement S2, S3) | `stage_figures.sh` (`paper/scripts/stage_panels.py`) |
+| Fig. 4, scale versus shape | `paper/scripts/scale_shape.py` (reads Table I's metrics) |
+| Fig. 6, each stage's depth against the laser | `paper_progress.sh` (`gap_trace.py`), then `paper/scripts/stage_accuracy.py` |
+| Supplement S2, where each method is wrong (Meetingroom) | `paper_errors.sh` (`paper/scripts/error_render.py`) |
+| Fig. 7, the hand-held capture | `paper/scripts/handheld.sh` |
 | Supplement, renders against PGSR | `paper_renders.sh` (`tnt_eye.py`) |
 
 Every measurement, including the ones that were rejected, is in `docs/LOG.md` with the script that made it; scripts

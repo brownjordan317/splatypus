@@ -70,18 +70,9 @@ the two protocols on all twelve test scans, while Chamfer differs by 0.26\,mm on
 \panel{figures/journey/truck_tsdf.png} &
 \panel{figures/journey/truck_final.png} &
 \panel{figures/journey/truck_final_colour.png} \\
-\panel{figures/journey/rc_photos.png} &
-\panel{figures/journey/rc_sfm.png} &
-\panel{figures/journey/rc_depth.png} &
-\panel{figures/journey/rc_cloud.png} &
-\panel{figures/journey/rc_gaussians.png} &
-\panel{figures/journey/rc_tsdf.png} &
-\panel{figures/journey/rc_final.png} &
-\panel{figures/journey/rc_final_colour.png} \\
 \end{tabular}
 \caption{From photographs to a mesh, every 3D stage seen from the same virtual camera. Top: DTU scan110 (test, estimated
-cameras). Middle: Tanks and Temples Truck (development, reference cameras). Bottom: a 60-second hand-held phone video
-(349 frames), for which no calibration or poses exist; the camera path is recovered from the images alone. The cameras and sparse points come from
+cameras). Bottom: Tanks and Temples Truck (development, reference cameras); a hand-held capture is in Fig.~\ref{fig:handheld}. The cameras and sparse points come from
 structure from motion on the photos alone; each photo's depth (near = bright) is checked across views and back-projected
 into one coloured cloud; the Gaussian fit to all photos is rendered in colour; the TSDF fuses the final depth into a mesh,
 which is then extracted, cleaned and denoised (DTU) or cleaned and lightened (Truck), shown shaded and in the colours it
@@ -485,44 +476,6 @@ recipe improved 14 of the 24 scan--protocol pairs, tied 9 and worsened one (scan
 fell from 0.717 to 0.699 (estimated) and from 0.452 to 0.436 (calibrated).
 
 
-\begin{figure*}[t]
-\centering
-\setlength{\tabcolsep}{.6pt}\renewcommand{\arraystretch}{.5}
-\begin{tabular}{*{8}{>{\centering\arraybackslash}p{.122\textwidth}}}
-\multicolumn{8}{l}{\scriptsize\textbf{Meetingroom}: Photo, Plane search, Gaussian fit, Anchored (final) (whole frame, then zoom)} \\
-\includegraphics[width=\linewidth]{figures/stages/meetingroom_photo.png} &
-\includegraphics[width=\linewidth]{figures/stages/meetingroom_photo_zoom.png} &
-\includegraphics[width=\linewidth]{figures/stages/meetingroom_search.png} &
-\includegraphics[width=\linewidth]{figures/stages/meetingroom_search_zoom.png} &
-\includegraphics[width=\linewidth]{figures/stages/meetingroom_fit.png} &
-\includegraphics[width=\linewidth]{figures/stages/meetingroom_fit_zoom.png} &
-\includegraphics[width=\linewidth]{figures/stages/meetingroom_anchor.png} &
-\includegraphics[width=\linewidth]{figures/stages/meetingroom_anchor_zoom.png} \\
-\multicolumn{8}{l}{\scriptsize\textbf{DTU scan65}: Photo, Plane search, Previous recipe, Final fit (whole frame, then zoom)} \\
-\includegraphics[width=\linewidth]{figures/stages/scan65_photo.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan65_photo_zoom.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan65_search.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan65_search_zoom.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan65_previous.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan65_previous_zoom.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan65_fit.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan65_fit_zoom.png} \\
-\multicolumn{8}{l}{\scriptsize\textbf{DTU scan69}: Photo, Plane search, Previous recipe, Final fit (whole frame, then zoom)} \\
-\includegraphics[width=\linewidth]{figures/stages/scan69_photo.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan69_photo_zoom.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan69_search.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan69_search_zoom.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan69_previous.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan69_previous_zoom.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan69_fit.png} &
-\includegraphics[width=\linewidth]{figures/stages/scan69_fit_zoom.png} \\
-\end{tabular}
-\caption{Known failures, depth coloured by distance (yellow near) with white = no depth; each stage whole and zoomed.
-Meetingroom (test): the plane search has no depth on white walls, so the anchor removes walls the Gaussian fit had.
-DTU scan65 and scan69 (test): where the plane search is empty, nothing holds the fit late in training; the cranium
-develops facets and the figure separates from its base (white gap), which the previous recipe did not.}
-\label{fig:failures}
-\end{figure*}
 
 \subsection{Scale versus shape}
 \label{sec:scale}
@@ -606,22 +559,6 @@ Church$^\dagger$     & test & & & 44.47 & \textbf{45.05} \\
 methods (Sec.~\ref{sec:protocol}): 908 of 1{,}106 and 463 of 507 photos.}
 \end{table}
 
-\begin{figure}[t]
-\centering\setlength{\tabcolsep}{1pt}
-\begin{tabular}{@{}cc@{}}
-\footnotesize Ours & \footnotesize PGSR \\
-\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_ours_precision.png} &
-\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_pgsr_precision.png} \\
-\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_ours_recall.png} &
-\includegraphics[width=.49\linewidth]{figures/errors/Meetingroom_pgsr_recall.png} \\
-\end{tabular}
-\caption{Meetingroom (test), both with our cameras, from one benchmark camera. Top: each surface coloured by distance to
-the laser scan, blue-grey within $\tau$ (1\,cm), orange to red from $\tau$ to $3\tau$ and beyond. Bottom: the laser scan,
-red where the surface did not come within $\tau$. PGSR's walls and floor look complete but lie mostly beyond $\tau$
-(precision 35\%); ours leaves them open and keeps what it is sure of (62\%). Both miss most of the room (recall 28 and
-31\%).}
-\label{fig:errors}
-\end{figure}
 
 Figure~\ref{fig:stage_accuracy} shows where the accuracy comes from. Against the laser scan, single networks put 2--20\%
 of pixels within $\tau$, and photometric fusion barely more; the Gaussian fit, starting from and pulled toward the
@@ -634,7 +571,7 @@ on Truck (+3.9), Ignatius (+2.3), Caterpillar (+9.5) and the test scenes Meeting
 measured on that scene (up to 2.4 F on Truck, 0.7 on Ignatius); the test scenes were run once, and Courthouse's 2.3 with
 reference cameras is within the largest of those spreads. PGSR is better on Barn, by 2.9 and 5.1
 points. The gains are mostly precision: with our cameras, precision is 69.1 against 59.3\% on Truck, 46.9 against 35.3\% on
-Caterpillar, 62.1 against 35.4\% on Meetingroom and 42.8 against 22.6\% on Courthouse, at recall within 3 points of PGSR's (Fig.~\ref{fig:errors}); on Barn our recall is 7 points
+Caterpillar, 62.1 against 35.4\% on Meetingroom and 42.8 against 22.6\% on Courthouse, at recall within 3 points of PGSR's (supplement, S2); on Barn our recall is 7 points
 lower. Church is a tie with either camera set (+1.0 with ours, $-$0.6 with the reference cameras once the misregistered
 poses are left out), with the same split: precision 64.7 against 47.1\% with our cameras, recall 33.3 against 39.5\%.
 Leaving out the misregistered poses raises PGSR's Church score by 3.3 and leaves ours unchanged (44.6 and 44.5). On
@@ -685,13 +622,11 @@ fuses at a much finer voxel.
 
 
 Figure~\ref{fig:ablation} shows every change we tried on the final Gaussian pass, scored on all four development scenes
-under both protocols. A change was adopted only if it helped or tied everywhere. The fused SSIM kernel is numerically
-equivalent and ties everywhere, so it was kept for its speed. The evidence anchor only removes depth, so it can be measured
-on the same trained depth with no retraining noise. It raises precision where the fit put surface in the sky or on
-unobserved background (Caterpillar $+3.3$ and $+3.1$, Truck $+0.9$ and $+1.1$), leaves Ignatius unchanged, and costs Barn
-0.8 with reference cameras. On Truck it removes the sheets the fit left in the sky and behind the truck; the cost is small holes in glass
-and openings (supplement, S4). A variant that also accepts the consensus depth as evidence was no better on any of the eight
-scene--protocol pairs.
+under both protocols; a change was adopted only if it helped or tied everywhere. The fused SSIM kernel is numerically
+equivalent and was kept for its speed. The evidence anchor only removes depth, so it is measured without retraining
+noise: it raises precision where the fit put surface in the sky or on unobserved background (Caterpillar $+3.3$ and
+$+3.1$, Truck $+0.9$ and $+1.1$), ties Ignatius, and costs Barn 0.8 with reference cameras, at the price of small holes in
+glass and openings (supplement, S4).
 
 Techniques from recent peers, reimplemented in our pass, often helped Truck or Ignatius and then failed on
 Caterpillar or Barn. AmbiSuR's ray-colour variance cost Caterpillar 5--6 F under both protocols and Barn 14 with reference
@@ -710,51 +645,28 @@ Barn $-3.2$ and $-5.0$ (our and reference cameras). Accuracy therefore rests on 
 source added beside it costs nothing.
 
 
-\subsection{Engineering for scale}
-Tanks and Temples meshes at the voxel our rule selects reach 110 million faces on Truck and 250 million on Meetingroom.
-Every mesh stage was rewritten to run in memory linear in the face count and, where the GPU is used, to reproduce the CPU
-result bit for bit (components, hole filling, orientation, filtering and the object vote; supplement,
-S8). Peak memory of the cleanup on Truck fell from
-34 to 15.5\,GB with byte-identical output.
-
 %=====================================================================================================================
 \section{Limitations}\label{sec:limitations}
 
-\textbf{Barn.} PGSR remains better on Barn under both protocols. Longer training (30{,}000 steps) and longer
-densification did not close the gap, although our Gaussians stop near 380{,}000 where PGSR reaches 1.16 million. The
-laser test locates it in the depth sources: with the laser rendered into each photograph as one more candidate, the same
-training and meshing reach 58.08 F with our cameras, above PGSR's 53.14. On Barn's dark roof and vegetation none of our
-depth sources puts more than 18\% of the flat pixels within $\tau$ (the plane search; the trained fit 33--41\%), so a better
-depth network is the direct fix.
+\textbf{Barn, and better networks.} PGSR remains better on Barn under both protocols; longer training (30{,}000 steps)
+and densification did not close the gap. The gap is in the depth sources: on Barn's dark roof and vegetation none puts
+more than 18\% of flat pixels within $\tau$. To test whether a better network would help, we added the laser scan,
+rendered into every photograph, as one more candidate (our cameras). The gates admit it, and the meshes gain most where
+our sources are weakest: Barn $+7.9$ F (50.20 to 58.08, above PGSR's 53.14), Caterpillar $+1.9$, while Truck and Ignatius
+tie. Training follows the pull only partly (median depth error $-$7 to $-$12\%, although the target's error is about half
+the fit's), and the laser with 1\% error, no better than our sources, neither helps nor hurts (Truck 65.98, Ignatius
+85.00, Caterpillar 56.59, Barn 50.84). A pull whose strength follows each source's measured reliability is the next step.
 
-\textbf{Indoor captures.} On Meetingroom large white walls, carpet and ceiling are missing. Part of this is a background
-trim we apply to the light copy of the mesh that is scored: it assumes the cameras look inward at a common point, which is
-false for a room captured from its middle; without it Meetingroom scores 41.4 instead of 38.9 (supplement, S2). Because Meetingroom is a
-test scene we report the trimmed number and leave the fix to be validated on development data.
+\textbf{Indoor captures and DTU defects.} On Meetingroom, white walls, carpet and ceiling are missing, partly because the
+light copy's background trim assumes inward-looking cameras; untrimmed, Meetingroom scores 41.4 instead of the 38.9 we
+report for this test scene (supplement, S2). On DTU scan65 and scan69, facets and a gap at the base form late in training
+(supplement, S3); stopping on held-out photos or cross-view agreement did not remove them without harming Truck.
 
-
-\textbf{DTU defects.} On scan65 the cranium shows small facets and on scan69 gaps appear where the object meets its base
-(Fig.~\ref{fig:failures}).
-Both arise late in training; stopping on held-out photo error or cross-view agreement did not remove them without harming
-Truck.
-
-\textbf{Scale of scenes.} Courthouse (1{,}106 photos) is near our memory limit: its mesh reaches 331 million faces, and
-denoising it runs on the CPU within 46\,GB without headroom. The density is set by the photos, not by what is measured:
-each region's voxel is one full-resolution pixel's footprint, millimetres near a camera, against Courthouse's 2.5\,cm
-threshold, and meshing and simplifying take 1.3--4 hours on the largest scenes. Sizing voxels by the depth's own measured
-uncertainty instead, and meshing in sections, are future work.
-
-\textbf{A better network helps where the fit is weakest, and only partly.} Adding networks is safe
-(Section~\ref{sec:ablation}) because the closeness gate lets no candidate pull far from the current fit. To test whether a
-better network would raise the score, we added the laser scan itself, rendered into every photograph, as one more
-candidate on the development scenes (our cameras). The gates admit it, and the depth the fit is pulled towards becomes
-right within the benchmark's threshold on 55--62\% of flat pixels instead of 33--46\% for the trained fit. The meshes gain
-most where our sources are weakest: Barn $+7.9$ F (50.20 to 58.08), Caterpillar $+1.9$ (56.36 to 58.29), while Truck
-(65.06 against 65.34) and Ignatius (84.54 against 84.77) tie. Training follows the pull only partly: with the laser, the
-trained depth's median error falls by 7--12\% on Truck, Ignatius and Caterpillar, although the target's error is about
-half the fit's. A source no better than ours, the laser with 1\% depth error (within $\tau$ on 11--15\% of flat pixels, against
-the plane search's 15--33\%), neither helps nor hurts: Truck 65.98, Ignatius 85.00, Caterpillar 56.59, Barn 50.84. A pull
-whose strength follows each source's measured reliability is the next step.
+\textbf{Scale of scenes.} Mesh density is set by the photos, not by what is measured: each voxel is one full-resolution
+pixel's footprint, millimetres near a camera against Courthouse's 2.5\,cm threshold. Courthouse's mesh reaches 331
+million faces, near our 46\,GB memory limit (every mesh stage is linear in memory; supplement, S8), and meshing takes
+1.3--4 hours on the largest scenes. Sizing voxels by the depth's own measured uncertainty, and meshing in sections, are
+future work.
 
 \textbf{Test set size.} Three Tanks and Temples test scenes and twelve DTU scans are a small sample; we report every one.
 
@@ -763,17 +675,15 @@ whose strength follows each source's measured reliability is the next step.
 \section{Conclusion}\label{sec:conclusion}
 
 A pipeline that starts from photographs alone can match or exceed a strong calibrated surface method on most Tanks and
-Temples scenes and reach sub-millimetre DTU Chamfer, provided depth networks are used as candidates checked against the
-photographs rather than as the final geometry. Because every network enters through the same gates, adding four more
-changed no development score beyond noise, and a better source, the laser scan itself, raised the weakest scene by 7.9 F.
-Comparing such pipelines, however, requires separating calibration from
-reconstruction: on DTU the difference between estimated and calibrated cameras is entirely scale and placement, while the
-recovered shape is identical. Reporting shape and size error alongside Chamfer, and every result under both camera
-protocols, makes calibration-free and calibrated methods comparable.
+Temples scenes and reach sub-millimetre DTU Chamfer, provided depth networks are candidates checked against the photographs,
+not the final geometry. Because every network enters through the same gates, four more changed no development score
+beyond noise, and a better source, the laser scan, raised the weakest scene by 7.9 F. On DTU, estimated and calibrated
+cameras differ only in scale and placement, not in the recovered shape; reporting shape and size error beside Chamfer,
+under both camera protocols, makes calibration-free and calibrated methods comparable.
 
 \section*{Acknowledgments}
-This work builds on open-source code and models credited in the project's third-party notices, including COLMAP, Open3D,
-gsplat, VGGT, Depth Anything~3, MoGe, $\pi^3$, SAM~3, SuperPoint, LightGlue and PGSR.
+We build on open-source code and models credited in the project's third-party notices, including COLMAP, Open3D, gsplat,
+VGGT, Depth Anything~3, MoGe, $\pi^3$, SAM~3, SuperPoint, LightGlue and PGSR.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}

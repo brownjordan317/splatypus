@@ -83,8 +83,11 @@
   </header>
 
   <figure id="hero">
-    <img src="assets/process_still.jpg" alt="The reconstructed mesh of Ignatius (Tanks and Temples)">
-    <figcaption>Ignatius (Tanks and Temples), 263 photos, cameras estimated from the photos.</figcaption>
+    <video src="assets/media/process.mp4" poster="assets/media/process_poster.jpg" autoplay muted loop playsinline
+           preload="metadata" aria-label="Animation of the whole reconstruction of Ignatius, from cameras to mesh"></video>
+    <figcaption>The whole run on Ignatius (Tanks and Temples, 263 photos), from its real data: cameras and
+      structure-from-motion points, every view's depth, the planar Gaussian fit and the TSDF mesh. Cameras are estimated
+      from the photos; the last two steps are sped up.</figcaption>
   </figure>
 
   <div class="stats">
@@ -192,7 +195,17 @@
   <p class="note">Full tables, protocols and notes are in the <a href="https://github.com/brownjordan317/splatypus#1-results">README</a>.</p>
 
   <h2 id="gallery"><span class="n">7</span>Gallery</h2>
-  <div class="grid3" id="turntables"><!-- turntables of Truck, Caterpillar and Courthouse go here once rendered --></div>
+  <p class="note">Final meshes with the photographs' colours, orbiting on each capture's own camera path. Cameras
+    estimated from the photos.</p>
+  <div class="grid3" id="turntables">
+    <figure><video src="assets/media/turntable_truck.mp4" poster="assets/media/turntable_truck_poster.jpg" autoplay muted
+      loop playsinline preload="metadata" aria-label="Turntable of the Truck mesh"></video><figcaption>Truck</figcaption></figure>
+    <figure><video src="assets/media/turntable_caterpillar.mp4" poster="assets/media/turntable_caterpillar_poster.jpg"
+      autoplay muted loop playsinline preload="metadata" aria-label="Turntable of the Caterpillar mesh"></video>
+      <figcaption>Caterpillar</figcaption></figure>
+    <figure><video src="assets/media/turntable_barn.mp4" poster="assets/media/turntable_barn_poster.jpg" autoplay muted
+      loop playsinline preload="metadata" aria-label="Turntable of the Barn mesh"></video><figcaption>Barn</figcaption></figure>
+  </div>
   <h3>Your own capture</h3>
   <figure><img src="assets/handheld.jpg" alt="Phone video of an RC car body to mesh"></figure>
   <figcaption>A phone video of an RC car body: a frame, the first pass, the final mesh with texture, and its shape.</figcaption>

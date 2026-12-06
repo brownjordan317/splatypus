@@ -56,9 +56,11 @@ methods report it:
 | **Splatypus** | calibrated | **0.456** |
 | **Splatypus** | **estimated from the images** | 0.752 |
 
-- On the 12 scans never used for development: 0.436 mm calibrated, 0.699 mm estimated.
-- After a scaled alignment the shape agrees within 0.02 mm between the two camera protocols on every test scan: the
-  difference is scale and placement, not shape.
+- Peers report DTU only with its calibrated cameras, so the like-for-like comparison is the calibrated column. No peer
+  number with estimated cameras exists to compare the 0.752 against.
+- On the 12 scans never used for development: 0.436 mm calibrated, 0.699 mm estimated. After a scaled alignment the shape
+  Chamfer is 0.418 mm estimated against 0.414 calibrated, within 0.02 mm on every test scan: estimated cameras cost scale
+  and placement, not shape.
 
 ### Tanks and Temples
 

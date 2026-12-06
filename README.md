@@ -4,107 +4,66 @@
 <p align="center"><b>Calibration-free surface reconstruction from photographs</b><br>
 <i>photos or a video in, a mesh out: no calibration, no poses, no depth sensor</i></p>
 
-<!-- placeholder: replaced by docs/assets/process.webp, the animation of the whole reconstruction, once rendered -->
-<p align="center"><img src="docs/assets/process_still.jpg" alt="The reconstructed mesh of Ignatius (Tanks and Temples)" width="100%"></p>
-<p align="center"><sub>Ignatius (Tanks and Temples), 263 photos, cameras estimated from the photos. An animation of the whole reconstruction is coming here.</sub></p>
-
-<p align="center">
-<b>DTU</b> 0.456 mm Chamfer, ahead of every peer below &nbsp;·&nbsp; <b>Tanks and Temples</b> ahead of PGSR on 6 of 7 scenes &nbsp;·&nbsp;
-<b>Any depth network</b> drops in &nbsp;·&nbsp; <b>24 min</b> photos → trained model
-</p>
+<p align="center"><b><a href="https://brownjordan317.github.io/splatypus/">🌐 Project page</a></b>: the method animated on
+real data, interactive comparisons with PGSR, figures and gallery</p>
 
 ---
+
+Splatypus turns a folder of photographs or a video into a mesh. It estimates the cameras and lens itself (SuperPoint +
+LightGlue matching, COLMAP). Depth comes from several networks (VGGT, Depth Anything 3, MoGe, π³), photometric fusion
+and our own GPU plane search. Every depth source is only a *candidate*: a planar Gaussian fit against all the photos
+settles the surface, pulled towards each candidate only where it agrees across views. An evidence anchor removes
+unsupported background, and an adaptive tiled TSDF meshes the result. It is an offline pipeline, not a live SLAM
+tracker.
+
+| | |
+|---|---|
+| **No calibration** | Cameras and lens come from the images. Every result is reported twice: with estimated cameras and with the dataset's calibrated or reference cameras, as published methods use. |
+| **Any depth network** | No per-model weight. Adding π³, MoGe, Depth Anything 3 and VGGT to the final recipe changed no development score beyond noise; removing the plane search cost every scene. Your own model takes one command ([§5](#5-adding-a-depth-model)). |
+| **Accurate** | DTU 0.456 mm Chamfer (calibrated), ahead of PGSR (0.53) and every other peer listed. Tanks and Temples: ahead of PGSR on 6 of 7 scenes under both camera protocols. |
+| **Fast** | Tanks and Temples Truck, 251 photos, one RTX 4090: 24 min from photographs to the trained model, camera estimation and every depth network included. |
 
 ## Contents
 
-1. [How it works](#1-how-it-works)
-2. [Results](#2-results)
-3. [Drop in any depth model](#3-drop-in-any-depth-model)
-4. [Gallery](#4-gallery)
-5. [Quick start](#5-quick-start)
-6. [Your own capture](#6-your-own-capture)
-7. [Benchmarks](#7-benchmarks)
-8. [Code map](#8-code-map)
-- [Appendix A: Licences of components](#appendix-a-licences-of-components)
-- [Appendix B: Credits](#appendix-b-credits)
+1. [Results](#1-results)
+2. [How it works](#2-how-it-works)
+3. [Quick start](#3-quick-start)
+4. [Your own capture](#4-your-own-capture)
+5. [Adding a depth model](#5-adding-a-depth-model)
+6. [Benchmarks](#6-benchmarks)
+7. [Code map](#7-code-map)
+8. [Licences of components](#8-licences-of-components)
+9. [Credits](#9-credits)
 
 New to the code? [docs/OVERVIEW.md](docs/OVERVIEW.md) is a ten-minute tour.
 
----
+## 1. Results
 
-## 1. How it works
+### DTU
 
-```mermaid
-flowchart TB
-    IN[/"📷 Photos or video"/] --> S1
+Mean Chamfer distance (mm, lower is better), all 15 scans, scored with DTUeval-python's own sampling as published
+methods report it:
 
-    subgraph S1["① Cameras"]
-        direction LR
-        CAM["SuperPoint + LightGlue matches"] --> SFM["COLMAP: poses + lens"]
-    end
+| Method | Cameras | Chamfer |
+|---|---|---|
+| 3DGS | calibrated | 1.96 |
+| SuGaR | calibrated | 1.33 |
+| NeuS | calibrated | 0.84 |
+| 2DGS | calibrated | 0.80 |
+| GOF | calibrated | 0.74 |
+| Neuralangelo | calibrated | 0.61 |
+| PGSR | calibrated | 0.53 |
+| **Splatypus** | calibrated | **0.456** |
+| **Splatypus** | **estimated from the images** | 0.752 |
 
-    subgraph S2["② Depth candidates"]
-        direction LR
-        NET["VGGT · Depth Anything 3 · MoGe · π³"] --> FUS["Photometric fusion + cross-view checks"]
-        MVS["Our GPU plane search"] --> FUS
-    end
+- On the 12 scans never used for development: 0.436 mm calibrated, 0.699 mm estimated.
+- After a scaled alignment the shape agrees within 0.02 mm between the two camera protocols on every test scan: the
+  difference is scale and placement, not shape.
 
-    subgraph S3["③ Refine"]
-        direction LR
-        GS["Planar Gaussian fit against every photo, with gated candidates"] --> ANC["Evidence anchor: drop unsupported background"]
-    end
+### Tanks and Temples
 
-    subgraph S4["④ Mesh"]
-        direction LR
-        TSDF["Adaptive tiled TSDF"] --> OUT[/"🧊 Mesh + textured GLB"/]
-    end
-
-    S1 --> S2 --> S3 --> S4
-
-    classDef stage fill:#eff6ff,stroke:#2a78d6,color:#0f172a
-    classDef io fill:#fff7ed,stroke:#eb6834,color:#0f172a
-    class CAM,SFM,NET,MVS,FUS,GS,ANC,TSDF stage
-    class IN,OUT io
-```
-
-**What each stage contributes**, on one photo of Truck and one of DTU scan110, with a zoom below each:
-
-<p align="center"><img src="docs/assets/stages.jpg" alt="Depth from each stage on one photo: MoGe, VGGT and DA3 are complete but blobby; fusion is sharper with seams; the checks keep what views agree on; the plane search is sharp but has holes; the final fit is complete and sharp" width="100%"></p>
-
-The networks are complete and smooth but blobby, and they disagree with each other. Fusion picks the sharpest per
-region but leaves seams. The checks remove what other views contradict. The plane search is sharp where there is
-texture and empty elsewhere. The Gaussian fit, pulled towards the candidates only where they agree, is both complete
-and sharp.
-
-## 2. Results
-
-<p align="center"><img src="docs/assets/chart_dtu.svg" alt="DTU mean Chamfer: Splatypus 0.456 mm against PGSR 0.53, Neuralangelo 0.61, GOF 0.74, 2DGS 0.80, NeuS 0.84, SuGaR 1.33, 3DGS 1.96; 0.752 with estimated cameras" width="82%"></p>
-
-<p align="center"><img src="docs/assets/chart_tnt.svg" alt="Tanks and Temples F-score, Splatypus against PGSR under both camera protocols: ahead on every scene except Barn" width="100%"></p>
-
-**Same cameras, same images, side by side.** Each surface is coloured by its distance to the laser scan: blue-grey is
-within the benchmark's threshold, orange to red is off the surface. PGSR's walls and floors look complete but lie mostly off
-the true surface; ours keeps what the photos support.
-
-<p align="center"><img src="docs/assets/compare.webp" alt="A divider wipes between PGSR's and our surface error on Truck, Caterpillar and Meetingroom" width="86%"></p>
-
-**Estimated against calibrated cameras on DTU.** After a scaled alignment the shape is the same under both protocols:
-the difference is scale and placement, not shape.
-
-<p align="center"><img src="docs/assets/scale_shape.png" alt="Per-scan DTU Chamfer and shape Chamfer, estimated and calibrated cameras: shape agrees within 0.02 mm" width="56%"></p>
-
-<details>
-<summary><b>Full tables and notes</b></summary>
-
-**DTU**, mean Chamfer (mm), all 15 scans, DTUeval-python's own sampling as published methods report it:
-
-| Method | 3DGS | SuGaR | NeuS | 2DGS | GOF | Neuralangelo | PGSR | **Ours, calibrated** | Ours, estimated |
-|---|---|---|---|---|---|---|---|---|---|
-| Chamfer | 1.96 | 1.33 | 0.84 | 0.80 | 0.74 | 0.61 | 0.53 | **0.456** | 0.752 |
-
-On the 12 scans never used for development: 0.436 mm calibrated, 0.699 mm estimated.
-
-**Tanks and Temples**, F-score (%), Gomez et al.'s uniform surface sampling:
+F-score (%, higher is better) with Gomez et al.'s uniform surface sampling, against PGSR re-run on the same machine with
+the same images and cameras:
 
 | Scene | Split | Ours, estimated cameras | PGSR, estimated cameras | Ours, reference cameras | PGSR, reference cameras |
 |---|---|---|---|---|---|
@@ -124,38 +83,89 @@ On the 12 scans never used for development: 0.436 mm calibrated, 0.699 mm estima
 - Over the six scenes in Gomez et al.'s table, our reference-camera mean is 55.0, against 52 for PGSR and 48 for
   Gaussian Wrapping as published there.
 
-</details>
+### Drop-in test
 
-## 3. Drop in any depth model
+F-score change against the final recipe on the Tanks and Temples development scenes (our cameras / reference cameras).
+Run-to-run noise: Truck 2.4, Ignatius 0.7, Caterpillar 2.0, Barn 1.3.
 
-No depth source is trusted as given. Each one is a *candidate* that pulls the surface only where it passes two gates:
+| Change | Truck | Ignatius | Caterpillar | Barn |
+|---|---|---|---|---|
+| + π³, MoGe, Depth Anything 3, VGGT | −0.6 / −0.1 | +0.1 / +0.2 | −1.1 / −0.1 | −1.0 / +0.3 |
+| − our plane search | −4.5 / −5.2 | −1.6 / −2.1 | −9.4 / −8.6 | −3.2 / −5.0 |
+| + laser scan as a candidate (our cameras) | tie | tie | +1.9 | +7.9 |
 
-```mermaid
-flowchart LR
-    C["Candidate depth<br/>(any network or our MVS)"] --> G1{"Static gate<br/>agrees with itself across<br/>the 6 nearest views?"}
-    G1 -- no --> X["❌ no vote here"]
-    G1 -- yes --> G2{"Dynamic gate<br/>within ~0.5% of what<br/>the fit renders now?"}
-    G2 -- no --> X
-    G2 -- yes --> V["✅ pulls the surface"]
-    V --> F["Planar Gaussian fit"]
+Adding four networks stays within noise on every scene and protocol; with one candidate kept per pixel, DTU Chamfer moves
+by at most 0.006 mm. Removing the strongest source costs every scene. A better source is used where it is better: the
+laser scan lifts Barn from 50.20 to 58.08, above PGSR's 53.14.
 
-    classDef ok fill:#eff6ff,stroke:#2a78d6,color:#0f172a
-    classDef no fill:#fff7ed,stroke:#eb6834,color:#0f172a
-    class V,F ok
-    class X no
+## 2. How it works
+
+Every stage is a Python module run by the Makefile, and every arrow is a file in the run folder, so each stage can be
+rerun, inspected or replaced on its own. The [project page](https://brownjordan317.github.io/splatypus/#how) shows each
+stage on real data.
+
+| Stage | What it does | Module |
+|---|---|---|
+| **1. Cameras** | SuperPoint + LightGlue matches, COLMAP poses and lens; focal refined per frame | `recon.cameras.solve` |
+| **2. Depth candidates** | VGGT, Depth Anything 3 and MoGe depth, each grounded to the SfM points with the same scale-and-shift fit | `recon.depth.batch` |
+| | Photometric fusion (per-pixel NCC winner), plane-sweep refinement (±0.6%, slanted patches), cross-view check | `recon.depth.fusion`, `recon.depth.consistency` |
+| | Consensus check over the whole sequence; π³ seed; covisible GPU plane search (ours) | `recon.depth.consensus`, `recon.depth.multiview` |
+| **3. Gated Gaussian fit** | Planar Gaussian fit (10,000 steps, PGSR's losses) against every photo; each candidate pulls only where it passes the static gate (agrees across the six nearest views) and the dynamic gate (within about 0.5% of what the fit renders); SAM 3 outlines for glass and chrome | `recon.depth.gaussian_refine` |
+| | Evidence anchor: keep fitted depth only where the plane search supports it (whole scenes) | `recon.depth.anchor` |
+| **4. Mesh** | Adaptive tiled TSDF (each region's voxel follows its own pixel footprint), object extraction, cleanup, light copy | `recon.surface.tsdf`, `recon.surface.simplify` |
+
+Against the laser scan, no network alone gets more than 21% of the pixels within the benchmark's threshold; the fit,
+pulled towards whichever candidate agrees across views, gets 29–47%.
+
+## 3. Quick start
+
+> **Needs:** Linux · a CUDA GPU (24 GB was used for everything above) · Python 3.12 with CUDA-enabled PyTorch ·
+> COLMAP 3.9.1 (`~/.local/colmap-3.9.1`, or set `COLMAP=`)
+
+```bash
+make setup                          # one-time: Python dependencies and model weights
+make setup-gaussian                 # one-time: the gsplat environment for the Gaussian fit
+make construct /path/to/images      # photos or a video -> mesh
+make test                           # the unit tests
 ```
 
-Nothing in the gates depends on which model made the candidate. So a weak model costs nothing, and a better one is
-used where it is better:
+The mesh lands in `runs/scans/<name>/mesh/`. Models whose dependencies conflict run in their own environments (SAM 3:
+`SAM3_PYTHON`, default `~/.venvs/me566-sam3`).
 
-<p align="center"><img src="docs/assets/chart_dropin.svg" alt="F-score change when adding four networks (within noise everywhere), removing the plane search (minus 1.6 to 9.4), or adding the laser scan as a candidate (Barn plus 7.9)" width="92%"></p>
+## 4. Your own capture
 
-Against the laser scan, no network alone gets more than 21% of the pixels right. The fit, pulled towards whichever
-candidate agrees across views, gets 29–47%:
+```bash
+make construct /path/to/images                   # or: make construct video.mp4
+make construct /path/to/images SCAN_SCENE=1      # a whole scene, no object masks
+```
 
-<p align="center"><img src="docs/assets/stage_accuracy.png" alt="Share of laser-scanned pixels within the threshold for each stage's depth on Truck, Ignatius, Caterpillar and Barn" width="100%"></p>
+| Topic | Default | Change it with |
+|---|---|---|
+| **Frames** | Image folders are sorted numerically. Video is sampled at 6 fps, keeping the sharpest frame per window. Working frames are at most 1200 px; full-resolution copies are kept for matching, photometric checks and texture. | `SCAN_FPS`, `SCAN_START` / `SCAN_END` (s), `SCAN_MAX_EDGE` |
+| **Cameras** | Focal length refined per frame (phone lenses refocus). | `PER_FRAME_FOCAL=` for one shared focal |
+| **Scale** | Arbitrary: the median scene depth is normalised to 6.5 units. | — |
+| **Masks** | [BiRefNet](https://github.com/ZhengPeng7/BiRefNet) masks the most prominent object. | `SCAN_MASKS=dir` · `SCAN_MASK_COMMAND='prog {frames} {output}'` · `SCAN_COMPLETE_MASKS=1` · `SCAN_REFINE_MASKS=1` (SAM-HQ) · `SCAN_SCENE=1` (none) |
+| **Speed** | Full recipe. | `SCAN_BASE_ONLY=1` stops after the first pass: much faster, patchier on glossy or textureless objects |
+| **Intermediates** | Deleted at the end. | `KEEP_INTERMEDIATE=1` |
 
-**Add your own** in four steps, with no code changes:
+Masks slightly too generous cost far less than masks slightly too tight.
+
+**Outputs** in `runs/scans/<name>/`:
+
+```text
+mesh/object.ply        the object
+mesh/object.glb        textured
+mesh/scene.ply         the whole scene
+mesh/scene_light.ply   background trimmed, faces merged within the pixel footprint
+points/                coloured point clouds
+```
+
+PLYs use 32-bit positions and normals with 8-bit vertex colours.
+
+## 5. Adding a depth model
+
+Any network that predicts per-photo depth (or disparity), at any scale and resolution, becomes one more gated candidate,
+with no code changes:
 
 ```bash
 # 1. keep the working frames and camera solve
@@ -177,66 +187,9 @@ make construct /path/to/images RECIPE_PRIORS='mine=RUN/depth/mine'     # several
 The fit reads `<frame>_grounded.npy` in map units, so any tool can also write that file directly. The gate settings are
 the `--prior*` options of `python3 -m recon.depth.gaussian_refine --help`.
 
-## 4. Gallery
+## 6. Benchmarks
 
-<!-- placeholder: turntables of Truck, Caterpillar and Courthouse go here once rendered -->
-
-**A phone video of an RC car body.** From left: a frame of the video, the first pass, the final mesh with texture,
-and its shape.
-
-<p align="center"><img src="docs/assets/handheld.jpg" alt="Handheld phone capture of an RC car body: video frame, first pass, textured final mesh, shaded final mesh" width="100%"></p>
-
-## 5. Quick start
-
-> **Needs:** Linux · a CUDA GPU (24 GB was used for everything above) · Python 3.12 with CUDA-enabled PyTorch ·
-> COLMAP 3.9.1 (`~/.local/colmap-3.9.1`, or set `COLMAP=`)
-
-```bash
-make setup                          # one-time: Python dependencies and model weights
-make setup-gaussian                 # one-time: the gsplat environment for the Gaussian fit
-make construct /path/to/images      # photos or a video -> mesh
-make test                           # the unit tests
-```
-
-The mesh lands in `runs/scans/<name>/mesh/`. Models whose dependencies conflict run in their own environments (SAM 3:
-`SAM3_PYTHON`, default `~/.venvs/me566-sam3`).
-
-## 6. Your own capture
-
-```bash
-make construct /path/to/images                   # or: make construct video.mp4
-make construct /path/to/images SCAN_SCENE=1      # a whole scene, no object masks
-```
-
-| Topic | Default | Change it with |
-|---|---|---|
-| **Frames** | Image folders are sorted numerically. Video is sampled at 6 fps, keeping the sharpest frame per window. Working frames are at most 1200 px; full-resolution copies are kept for matching, photometric checks and texture. | `SCAN_FPS`, `SCAN_START` / `SCAN_END` (s), `SCAN_MAX_EDGE` |
-| **Cameras** | Focal length refined per frame (phone lenses refocus). | `PER_FRAME_FOCAL=` for one shared focal |
-| **Scale** | Arbitrary: the median scene depth is normalised to 6.5 units. | — |
-| **Masks** | [BiRefNet](https://github.com/ZhengPeng7/BiRefNet) masks the most prominent object. | `SCAN_MASKS=dir` · `SCAN_MASK_COMMAND='prog {frames} {output}'` · `SCAN_COMPLETE_MASKS=1` · `SCAN_REFINE_MASKS=1` (SAM-HQ) · `SCAN_SCENE=1` (none) |
-| **Speed** | Full recipe. | `SCAN_BASE_ONLY=1` stops after the first pass: much faster, patchier on glossy or textureless objects |
-| **Intermediates** | Deleted at the end. | `KEEP_INTERMEDIATE=1` |
-
-> 💡 Masks slightly too generous cost far less than masks slightly too tight.
-
-**Outputs** in `runs/scans/<name>/`:
-
-```text
-mesh/object.ply        the object
-mesh/object.glb        textured
-mesh/scene.ply         the whole scene
-mesh/scene_light.ply   background trimmed, faces merged within the pixel footprint
-points/                coloured point clouds
-```
-
-PLYs use 32-bit positions and normals with 8-bit vertex colours.
-
-## 7. Benchmarks
-
-<details>
-<summary><b>DTU</b></summary>
-
-`make prepare-dtu DTU_SOURCE=/path/to/dtu` builds the scans. The source folder holds the NeuS release
+**DTU.** `make prepare-dtu DTU_SOURCE=/path/to/dtu` builds the scans. The source folder holds the NeuS release
 (`neus/dtu_scan<N>/`) and the official evaluation data (`Points/`, `SampleSet/`). Then, per scan:
 
 ```bash
@@ -248,54 +201,35 @@ make evaluate-dtu SCENE=scan24 RUN=runs/real/dtu/scan24 DATA=runs/real/dtu_datas
 `recon.evaluation.metrics.dtu` reports the official Chamfer (`--sampling grid` for DTUeval-python's own sampling), the
 shape Chamfer after a scaled alignment, and the size error that alignment removed.
 
-</details>
-
-<details>
-<summary><b>Tanks and Temples</b></summary>
-
-Whole-scene reconstruction (`OBJECT_TSDF=scene`, `TSDF_ARGS="--adaptive-voxel --bounds-cameras 1.1 --tiles 0"`),
-scored on `mesh/scene_light.ply` with Gomez et al.'s uniform-sampling evaluation
+**Tanks and Temples.** Whole-scene reconstruction (`OBJECT_TSDF=scene`, `TSDF_ARGS="--adaptive-voxel --bounds-cameras
+1.1 --tiles 0"`), scored on `mesh/scene_light.ply` with Gomez et al.'s uniform-sampling evaluation
 ([TNTUniScanEvals](https://github.com/diego1401/TNTUniScanEvals), not included). For the reference-camera protocol,
 `recon.cameras.reference` substitutes the benchmark's reference trajectory (`--skip-missing` leaves out frames without a
 reference pose).
 
-</details>
+## 7. Code map
 
-## 8. Code map
-
-```mermaid
-flowchart LR
-    R(("recon/"))
-    R --> I["inputs/<br/>capture · dtu"]
-    R --> M["masks/<br/>birefnet · sam_hq"]
-    R --> C["cameras/<br/>matching · sfm · solve<br/>export · reference"]
-    R --> D["depth/<br/>batch · grounding · import_depth<br/>monocular/ · multiview/ · fusion/<br/>consistency · consensus<br/>gaussian_refine · anchor · specular_*"]
-    R --> S["surface/<br/>tsdf · object · clean · denoise<br/>points · texture · simplify · preview"]
-    R --> E["evaluation/<br/>metrics/ · diagnostics/<br/>benchmark/ · baselines/"]
-    R --> A["apps/<br/>construct · view_ply"]
-    R --> K["common/<br/>cameras · COLMAP I/O · PLY I/O"]
-
-    classDef pkg fill:#eff6ff,stroke:#2a78d6,color:#0f172a
-    class I,M,C,D,S,E,A,K pkg
-```
+| Package | What is in it |
+|---|---|
+| `recon/inputs/` | your image folder or video (`capture/`), DTU preparation (`dtu/`) |
+| `recon/masks/` | object masks: `birefnet` (automatic), `sam_hq` (edge refinement) |
+| `recon/cameras/` | `matching` (SuperPoint + LightGlue), `sfm` (COLMAP), `solve`, `export`, `reference` |
+| `recon/depth/` | `batch`, `grounding`, `import_depth` (any model as a candidate), `monocular/`, `multiview/` (VGGT, DA3, π³, the plane search), `fusion/`, `consistency`, `consensus`, `gaussian_refine` (the fit; reading guide at its top), `anchor`, `specular_*` (SAM 3 outlines) |
+| `recon/surface/` | `tsdf` (adaptive tiled TSDF), `object`, `clean`, `denoise`, `points`, `texture`, `simplify`, `preview` |
+| `recon/evaluation/` | `metrics/` (DTU, Tanks and Temples, poses), `diagnostics/`, `benchmark/`, `baselines/` |
+| `recon/apps/` | entry points: `construct`, `view_ply` |
+| `recon/common/` | cameras, COLMAP text models, PLY I/O, progress display |
 
 `tests/` mirrors `recon/` (`make test`). The `Makefile` is the stage graph (`make help`). `third_party/` (peer
-checkouts) and `runs/` (data, weights and outputs) are not tracked. Start reading `recon/depth/gaussian_refine.py` at the
-guide at its top.
+checkouts) and `runs/` (data, weights and outputs) are not tracked.
 
----
+## 8. Licences of components
 
-## Appendix A: Licences of components
-
-> ⚠️ The default pipeline uses models with **non-commercial** licences, and anyone running it inherits those terms.
-> Weights are downloaded by `make setup` and never committed.
-
-Each non-commercial model sits in its own module and stage, so it can be swapped for a commercially licensed
-alternative. Code from non-commercial repositories is called as a separate dependency and never copied into this
-project. Adapted code is credited where it is used and in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-<details>
-<summary><b>Component table</b></summary>
+The default pipeline uses models with **non-commercial** licences, and anyone running it inherits those terms. Weights
+are downloaded by `make setup` and never committed. Each non-commercial model sits in its own module and stage, so it can
+be swapped for a commercially licensed alternative. Code from non-commercial repositories is called as a separate
+dependency and never copied into this project. Adapted code is credited where it is used and in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 | Component | Stage | Licence | Commercial alternative |
 |---|---|---|---|
@@ -314,12 +248,7 @@ project. Adapted code is credited where it is used and in [THIRD_PARTY_NOTICES.m
 | Open3D, PyTorch, SciPy, rich, tqdm, halo | Fusion, utilities | MIT / BSD | — |
 | PGSR, 2DGS (`recon/evaluation/baselines`) | Comparisons only | Research / non-commercial | — |
 
-</details>
-
-## Appendix B: Credits
-
-<details>
-<summary><b>The methods, models and datasets this project builds on</b></summary>
+## 9. Credits
 
 - **Structure from motion and stereo:** COLMAP (Schönberger and Frahm, CVPR 2016; Schönberger et al., ECCV 2016).
   SuperPoint (DeTone et al., CVPRW 2018), LightGlue (Lindenberger et al., ICCV 2023). PatchMatch Stereo (Bleyer et al.,
@@ -335,7 +264,3 @@ project. Adapted code is credited where it is used and in [THIRD_PARTY_NOTICES.m
 - **Evaluation:** DTU (Jensen et al., CVPR 2014; Aanæs et al., IJCV 2016; images and cameras from the NeuS release, Wang
   et al., NeurIPS 2021), Tanks and Temples (Knapitsch et al., SIGGRAPH 2017), uniform-sampling F-score (Gomez et al.,
   arXiv 2604.07337, 2026). Alignment: Umeyama (TPAMI 1991), ICP (Besl and McKay, TPAMI 1992).
-- **Media in this README:** the Tanks and Temples photos and laser scans are from the benchmark (Knapitsch et al.);
-  DTU scan110 is from DTU (Jensen et al.).
-
-</details>

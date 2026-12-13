@@ -36,6 +36,12 @@
   figure img, figure video { width: 100%; display: block; border-radius: 10px; }
   figcaption { color: var(--muted); font-size: 15px; text-align: center; margin-top: 8px; }
 
+  /* hero chapters: one button per step of the video, the current one highlighted */
+  .chapters { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 10px; }
+  .chapters button { font: 14px var(--sans); border: 1px solid var(--line); background: var(--soft); color: var(--ink);
+                     padding: 5px 11px; border-radius: 999px; cursor: pointer; }
+  .chapters button[aria-current="true"] { background: var(--orange); border-color: var(--orange); color: #fff; }
+
   /* comparison */
   .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
   .seg { display: inline-flex; background: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
@@ -83,30 +89,36 @@
   </header>
 
   <figure id="hero">
-    <video src="assets/media/process.mp4" poster="assets/media/process_poster.jpg" autoplay muted loop playsinline
-           preload="metadata" aria-label="Animation of the whole reconstruction of Ignatius, from cameras to mesh"></video>
-    <figcaption>The whole run on Ignatius (Tanks and Temples, 263 photos), from its real data: cameras and
-      structure-from-motion points, every view's depth, the planar Gaussian fit and the TSDF mesh. Cameras are estimated
-      from the photos; the last two steps are sped up.</figcaption>
+    <video id="hero-video" src="assets/media/process.mp4?v=20261212c" poster="assets/media/process_poster.jpg?v=20261212c" autoplay muted loop
+           playsinline controls preload="metadata"
+           aria-label="Every step of a reconstruction of Ignatius, from the photos to the finished model">
+      <track kind="chapters" src="assets/media/process_chapters.vtt?v=20261212c" srclang="en" label="Steps" default>
+    </video>
+    <nav class="chapters" id="hero-chapters" aria-label="Jump to a step of the video"></nav>
+    <figcaption>Every step on Ignatius (Tanks and Temples, a walk-around video of 263 frames), drawn from the run&rsquo;s
+      real data: matches, cameras, the depth candidates, the gates, the Gaussian fit, 3D points, the mesh, clean-up and
+      the finished model in the photos&rsquo; colours. Cameras are estimated from the video. Pick a step to jump to
+      it.</figcaption>
   </figure>
 
   <div class="stats">
-    <div class="stat"><b>0.456 mm</b><span>DTU Chamfer, ahead of every peer listed</span></div>
-    <div class="stat"><b>6 of 7</b><span>Tanks and Temples scenes ahead of PGSR</span></div>
-    <div class="stat"><b>any model</b><span>depth networks drop in, no code change</span></div>
-    <div class="stat"><b>24 min</b><span>photos to trained model (Truck, one RTX 4090)</span></div>
+    <div class="stat"><b>57.2 F</b><span>Tanks and Temples mean, cameras from the photos; best published peer 52 with reference cameras</span></div>
+    <div class="stat"><b>6 of 7</b><span>Tanks and Temples scenes ahead of PGSR, both camera protocols</span></div>
+    <div class="stat"><b>0.456 mm</b><span>DTU Chamfer, ahead of PGSR (0.52)</span></div>
+    <div class="stat"><b>39 min</b><span>photos to mesh (Truck, 251 photos, one RTX 4090)</span></div>
   </div>
 
   <h2 id="overview">Overview</h2>
   <p>Splatypus turns a folder of photographs or a video into a mesh, with nothing else: it estimates the cameras and the
     lens from the photos themselves. Depth networks (VGGT, Depth Anything&nbsp;3, MoGe, &pi;&sup3;) and our own GPU
-    plane search each propose depth for every photo, but none is trusted as given. Every proposal is a
-    <i>candidate</i>, and a planar Gaussian fit against all the photos settles the surface, pulled towards a candidate
+    plane search each propose depth for every photo, but none is trusted as given. VGGT, Depth Anything&nbsp;3 and MoGe
+    are fused into one <i>candidate</i>; the plane search, started from that and from &pi;&sup3;, is another; any model
+    you add is one more. A planar Gaussian fit against all the photos settles the surface, pulled towards a candidate
     only where it agrees with the neighbouring views and with the fit. Because the gates never look at which model made
     a candidate, a new network drops in without code changes: weak ones cost nothing, better ones are used where they
     are better. An evidence anchor removes background no view supports, and an adaptive TSDF meshes each region at its
     own pixel footprint.</p>
-  <p>On DTU it reaches 0.456&nbsp;mm Chamfer with calibrated cameras, ahead of every peer we compare with; with cameras
+  <p>On DTU it reaches 0.456&nbsp;mm Chamfer with calibrated cameras, level with DiGS (0.46, a preprint) and ahead of every other peer we compare with; with cameras
     estimated from the photos the shape is the same and only the scale and placement differ. On Tanks and Temples it is
     ahead of PGSR, re-run on the same machine with the same cameras, on six of seven scenes under both camera
     protocols.</p>
@@ -125,8 +137,8 @@
   <p class="note" id="mesh-note"></p>
 
   <h2 id="depth"><span class="n">2</span>Depth networks against our refined depth</h2>
-  <p class="lead">Left: one candidate on its own. Right: our final depth, the Gaussian fit pulled towards each candidate
-    only where it agrees across views. Colour is depth (yellow near, purple far), brightness follows the surface&rsquo;s
+  <p class="lead">Left: one candidate on its own. Right: our final depth, the Gaussian fit pulled towards the candidates
+    only where they agree across views. Colour is depth (yellow near, purple far), brightness follows the surface&rsquo;s
     shading so bumps and seams show, and white means no depth.</p>
   <div class="controls">
     <div class="seg" id="depth-scenes" role="group" aria-label="Scene"></div>
@@ -142,8 +154,9 @@
     <div class="bar"></div><div class="knob" aria-hidden="true">&#8646;</div>
     <span class="lab l" id="depth-labl">MoGe</span><span class="lab r">Ours, final</span>
   </div>
-  <p class="note">Networks are complete and smooth but blobby and disagree with each other; the plane search is sharp
-    where there is texture and empty elsewhere; the final depth is both complete and sharp.</p>
+  <p class="note">Networks fill the whole picture but disagree with each other; the plane search is sharp where there is
+    texture and empty elsewhere; the final depth is sharp and covers the subject. The white left in it is sky and
+    background that the photos do not confirm, removed on purpose.</p>
 
   <h2 id="compare"><span class="n">3</span>Against PGSR</h2>
   <div class="howto">
@@ -167,25 +180,27 @@
   </div>
   <div class="legend" id="pgsr-legend"></div>
   <p class="note" id="pgsr-note"></p>
+  <p class="note">Barn, the one scene where PGSR is ahead, is in the Results chart below.</p>
 
   <h2 id="how"><span class="n">4</span>How it works</h2>
-  <p class="lead">Every depth network, and our own plane search, is only a candidate. A planar Gaussian fit against all the
-    photos settles the surface, pulled towards each candidate only where it agrees across views.</p>
-  <figure><img src="assets/pipeline.jpg" alt="Pipeline: photos, cameras, depth candidates, gated Gaussian fit, mesh"></figure>
+  <p class="lead">The networks&rsquo; fused depth and our own plane search are only candidates. A planar Gaussian fit against
+    all the photos settles the surface, pulled towards each candidate only where it agrees across views.</p>
+  <figure><img src="assets/pipeline.jpg?v=20261212c" alt="Pipeline: photos, cameras, depth candidates, gated Gaussian fit, mesh"></figure>
   <figure style="margin-top:18px"><img src="assets/stages.jpg" alt="What each stage contributes on one photo"></figure>
   <figcaption>What each stage contributes, on one photo of Truck and one of DTU scan110, with a zoom below each.</figcaption>
 
   <h2 id="dropin"><span class="n">5</span>Drop in any depth model</h2>
   <p class="lead">A weak model costs nothing; a better one is used where it is better.</p>
-  <figure><img src="assets/gates.png" alt="The two gates every candidate passes"></figure>
+  <figure><img src="assets/gates.png?v=20261212c" alt="The two gates every candidate passes"></figure>
   <figure style="margin-top:18px"><img src="assets/chart_dropin.svg" alt="F-score change when adding networks, removing the plane search or adding the laser scan"></figure>
   <p class="lead" style="margin-top:18px">Against the laser scan, no network alone gets more than 21% of the pixels
     right; the fit, pulled towards whichever candidate agrees across views, gets 29&ndash;47%.</p>
   <figure><img src="assets/stage_accuracy.png" alt="Share of laser-scanned pixels within the threshold for each stage's depth"></figure>
 
   <h2 id="results"><span class="n">6</span>Results</h2>
-  <figure><img src="assets/chart_dtu.svg" alt="DTU Chamfer against peers"></figure>
-  <figure style="margin-top:18px"><img src="assets/chart_tnt.svg" alt="Tanks and Temples F-score against PGSR"></figure>
+  <figure><img src="assets/chart_dtu.svg?v=20261212c" alt="DTU Chamfer against peers"></figure>
+  <figure style="margin-top:18px"><img src="assets/chart_tnt.svg?v=20261212c" alt="Tanks and Temples F-score against PGSR"></figure>
+  <figure style="margin-top:18px"><img src="assets/chart_tnt_peers.svg?v=20261212c" alt="Tanks and Temples F-score against eight published methods, reference cameras"></figure>
   <div class="grid2" style="margin-top:18px">
     <figure><img src="assets/scale_shape.png" alt="DTU Chamfer and shape Chamfer per test scan, estimated and calibrated cameras"></figure>
     <p class="lead" style="align-self:center">With cameras estimated from the photos, DTU Chamfer rises because the
@@ -198,17 +213,17 @@
   <p class="note">Final meshes with the photographs' colours, orbiting on each capture's own camera path. Cameras
     estimated from the photos.</p>
   <div class="grid3" id="turntables">
-    <figure><video src="assets/media/turntable_truck.mp4" poster="assets/media/turntable_truck_poster.jpg" autoplay muted
+    <figure><video src="assets/media/turntable_truck.mp4?v=20261212c" poster="assets/media/turntable_truck_poster.jpg?v=20261212c" autoplay muted
       loop playsinline preload="metadata" aria-label="Turntable of the Truck mesh"></video><figcaption>Truck</figcaption></figure>
-    <figure><video src="assets/media/turntable_caterpillar.mp4" poster="assets/media/turntable_caterpillar_poster.jpg"
+    <figure><video src="assets/media/turntable_caterpillar.mp4?v=20261212c" poster="assets/media/turntable_caterpillar_poster.jpg?v=20261212c"
       autoplay muted loop playsinline preload="metadata" aria-label="Turntable of the Caterpillar mesh"></video>
       <figcaption>Caterpillar</figcaption></figure>
-    <figure><video src="assets/media/turntable_barn.mp4" poster="assets/media/turntable_barn_poster.jpg" autoplay muted
+    <figure><video src="assets/media/turntable_barn.mp4?v=20261212c" poster="assets/media/turntable_barn_poster.jpg?v=20261212c" autoplay muted
       loop playsinline preload="metadata" aria-label="Turntable of the Barn mesh"></video><figcaption>Barn</figcaption></figure>
   </div>
   <h3>Your own capture</h3>
-  <figure><img src="assets/handheld.jpg" alt="Phone video of an RC car body to mesh"></figure>
-  <figcaption>A phone video of an RC car body: a frame, the first pass, the final mesh with texture, and its shape.</figcaption>
+  <figure><img src="assets/handheld.jpg?v=20261212c" alt="Phone video of an RC car body, our mesh in colour and its shape, from three sides"></figure>
+  <figcaption>A one-minute phone video of an RC car body. Left to right: a frame of the video, our mesh in the photos&rsquo; colours, and its shape, all from that frame&rsquo;s camera. Meshed with the optional depth smoothing (<code>recon.depth.plane_simplify</code>).</figcaption>
 
   <footer>Tanks and Temples photos and laser scans: Knapitsch et al., SIGGRAPH 2017. DTU: Jensen et al., CVPR 2014.</footer>
 </main>
@@ -238,33 +253,72 @@
   }
   document.querySelectorAll('.slider').forEach(wire);
 
+  // hero chapters: buttons from the video's chapter track ("short — long" per cue); a click jumps there and plays
+  (() => {
+    const v = document.getElementById('hero-video'), nav = document.getElementById('hero-chapters');
+    const track = v.textTracks[0];
+    if (!track) return;
+    track.mode = 'hidden';
+    const build = () => {
+      if (!track.cues || !track.cues.length || nav.children.length) return;
+      for (const c of track.cues) {
+        const [short, long] = c.text.split(' — ');
+        const b = document.createElement('button');
+        b.textContent = short; b.title = long || short; b.dataset.t = c.startTime;
+        nav.appendChild(b);
+      }
+    };
+    const mark = () => {
+      for (const b of nav.children) {
+        const c = [...track.cues].find(q => q.startTime == b.dataset.t);
+        b.setAttribute('aria-current', c && v.currentTime >= c.startTime && v.currentTime < c.endTime);
+      }
+    };
+    track.addEventListener('cuechange', mark);
+    v.addEventListener('timeupdate', mark);
+    v.querySelector('track').addEventListener('load', build);
+    v.addEventListener('loadedmetadata', build);
+    build();
+    nav.onclick = e => {
+      const t = e.target.dataset.t; if (t === undefined) return;
+      v.currentTime = parseFloat(t) + 0.01; v.play(); mark();
+    };
+  })();
+
+  // change this when the pictures change, so browsers fetch the new ones
+  const V = '?v=20261212c';
+
   // 1. photo against our mesh
   const TNT = ['Truck', 'Ignatius', 'Caterpillar', 'Barn', 'Meetingroom', 'Courthouse', 'Church'];
   const TNT_TEST = new Set(['Meetingroom', 'Courthouse', 'Church']);
   const DTU = [24, 37, 40, 55, 63, 65, 69, 83, 97, 105, 106, 110, 114, 118, 122];
   const DTU_DEV = new Set([24, 37, 63]);
-  const meshOpts = TNT.map(s => [s, s]).concat(DTU.map(n => ['scan' + n, 'DTU ' + n]));
+  const DTU_PHOTO = { 24: 33, 37: 10, 40: 16, 55: 18, 63: 14, 65: 21, 69: 2, 83: 22, 97: 24, 105: 51, 106: 42, 110: 44,
+                      114: 43, 118: 60, 122: 61 };
+  // the strongest views only; every scene's numbers are in Results
+  const meshOpts = [['Truck', 'Truck'], ['Ignatius', 'Ignatius'], ['Courthouse', 'Courthouse'],
+                    ['scan24', 'DTU 24'], ['scan106', 'DTU 106'], ['scan65', 'DTU 65']];
   const ms = document.getElementById('mesh-slider');
   function showMesh(v) {
     const [bot, top] = ms.querySelectorAll('img');
-    bot.src = `assets/views/${v}_photo.jpg`; top.src = `assets/views/${v}_mesh.jpg`;
+    bot.src = `assets/views/${v}_photo.jpg${V}`; top.src = `assets/views/${v}_mesh.jpg${V}`;
     ms.classList.toggle('tall', v.startsWith('scan'));
     const dtu = v.startsWith('scan'), n = +v.slice(4);
     document.getElementById('mesh-note').textContent = dtu
-      ? `DTU scan ${n} (${DTU_DEV.has(n) ? 'development' : 'test, never used for tuning'}), photo 24. The object mesh only; DTU's masks remove the table.`
+      ? `DTU scan ${n} (${DTU_DEV.has(n) ? 'development' : 'test, never used for tuning'}), photo ${DTU_PHOTO[n]}. The object mesh only; DTU's masks remove the table.`
       : `${v}, Tanks and Temples (${TNT_TEST.has(v) ? 'test scene, run once' : 'development scene'}). The whole-scene mesh, background included.`;
   }
   group(document.getElementById('mesh-scenes'), meshOpts, 'Truck', showMesh); showMesh('Truck');
 
   // 2. depth candidates against our final depth
-  const DEPTH_SCENES = [['truck', 'Truck'], ['dtu', 'DTU scan110'], ['meetingroom', 'Meetingroom']];
-  const MODELS = [['photo', 'Photo'], ['moge', 'MoGe'], ['vggt', 'VGGT'], ['da3', 'Depth Anything 3'], ['pi3', 'π³'],
-                  ['fused', 'Fused'], ['search', 'Plane search (ours)']];
+  const DEPTH_SCENES = [['truck', 'Truck'], ['ignatius', 'Ignatius']];
+  const MODELS = [['photo', 'Photo'], ['moge', 'MoGe'], ['vggt', 'VGGT'], ['da3', 'Depth Anything 3'],
+                  ['search', 'Plane search (ours)']];
   let dScene = 'truck', dModel = 'moge', dZoom = '';
   const ds = document.getElementById('depth-slider');
   function showDepth() {
     const [bot, top] = ds.querySelectorAll('img');
-    bot.src = `assets/depth/${dScene}_${dModel}${dZoom}.jpg`; top.src = `assets/depth/${dScene}_final${dZoom}.jpg`;
+    bot.src = `assets/depth/${dScene}_${dModel}${dZoom}.jpg${V}`; top.src = `assets/depth/${dScene}_final${dZoom}.jpg${V}`;
     ds.classList.toggle('tall', dScene === 'dtu');
     document.getElementById('depth-labl').textContent = MODELS.find(m => m[0] === dModel)[1];
   }
@@ -279,10 +333,10 @@
 
   // 3. against PGSR
   const PG = {
-    Truck:       { pgsr: 61.43, ours: 65.34 },
-    Caterpillar: { pgsr: 46.91, ours: 56.36 },
-    Meetingroom: { pgsr: 33.00, ours: 38.91, note: 'Test scene, run once. PGSR\u2019s walls and floor look complete but lie mostly off the true surface; ours keeps what the photos support.' },
-    Barn:        { pgsr: 53.14, ours: 50.20, note: 'Barn is the one scene where PGSR is ahead: on the dark roof and vegetation no depth source is accurate enough.' },
+    Truck:       { pgsr: 61.43, ours: 65.87 },
+    Ignatius:    { pgsr: 82.44, ours: 84.55 },
+    Caterpillar: { pgsr: 46.91, ours: 57.28 },
+    Meetingroom: { pgsr: 33.00, ours: 40.85, note: 'Test scene, run once. PGSR\u2019s walls and floor look complete but lie mostly off the true surface; ours keeps what the photos support.' },
   };
   const LEGEND = {
     precision: [['#96aabe', 'on the true surface'], ['#eb6834', 'off by 1\u20133\u00d7 the benchmark\u2019s threshold'], ['#b41e28', 'further off']],
@@ -292,7 +346,7 @@
   const ps = document.getElementById('pgsr-slider');
   function showPgsr() {
     const d = PG[pScene], [bot, top] = ps.querySelectorAll('img');
-    bot.src = `assets/compare/${pScene}_pgsr_${pMap}.jpg`; top.src = `assets/compare/${pScene}_ours_${pMap}.jpg`;
+    bot.src = `assets/compare/${pScene}_pgsr_${pMap}.jpg${V}`; top.src = `assets/compare/${pScene}_ours_${pMap}.jpg${V}`;
     document.getElementById('pgsr-labl').textContent = `PGSR \u00b7 F ${d.pgsr.toFixed(1)}`;
     document.getElementById('pgsr-labr').textContent = `Splatypus \u00b7 F ${d.ours.toFixed(1)}`;
     document.getElementById('pgsr-legend').innerHTML = LEGEND[pMap].map(([c, t]) => `<span><i class="sw" style="background:${c}"></i>${t}</span>`).join('');

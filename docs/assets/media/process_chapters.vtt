@@ -1,0 +1,41 @@
+WEBVTT
+
+video
+00:00.000 --> 00:05.000
+Photos
+
+match
+00:05.000 --> 00:11.000
+Matching
+
+cameras
+00:11.000 --> 00:20.500
+Cameras
+
+depth
+00:20.500 --> 00:25.000
+Depth candidates
+
+gate
+00:25.000 --> 00:28.500
+Gates
+
+refined
+00:28.500 --> 00:34.500
+Gaussian fit
+
+points
+00:34.500 --> 00:41.500
+3D points
+
+surface
+00:41.500 --> 00:47.500
+Mesh
+
+clean
+00:47.500 --> 00:52.500
+Clean-up
+
+model
+00:52.500 --> 01:03.500
+Finished

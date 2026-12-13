@@ -18,10 +18,10 @@ tracker.
 
 | | |
 |---|---|
-| **No calibration** | Cameras and lens come from the images. Every result is reported twice: with estimated cameras and with the dataset's calibrated or reference cameras, as published methods use. |
+| **No calibration** | Cameras and lens come from the images. Tanks and Temples mean F 57.2 with our estimated cameras, above every published peer with the dataset's reference cameras (best: PGSR 52, Gomez et al. uniform sampling, six scenes). Every result is reported under both camera protocols. |
+| **Accurate** | Ahead of PGSR on 6 of 7 Tanks and Temples scenes under both camera protocols, all three test scenes included. DTU 0.456 mm Chamfer (calibrated), ahead of PGSR (0.52) and every published peer listed; the DiGS preprint reports 0.46. |
+| **Fast** | Tanks and Temples Truck, 251 photos, one RTX 4090: 39 min from photographs to mesh (25 min to the trained model), camera estimation and every depth network included. |
 | **Any depth network** | No per-model weight. Adding π³, MoGe, Depth Anything 3 and VGGT to the final recipe changed no development score beyond noise; removing the plane search cost every scene. Your own model takes one command ([§5](#5-adding-a-depth-model)). |
-| **Accurate** | DTU 0.456 mm Chamfer (calibrated), ahead of PGSR (0.53) and every other peer listed. Tanks and Temples: ahead of PGSR on 6 of 7 scenes under both camera protocols. |
-| **Fast** | Tanks and Temples Truck, 251 photos, one RTX 4090: 24 min from photographs to the trained model, camera estimation and every depth network included. |
 
 ## Contents
 
@@ -48,11 +48,14 @@ methods report it:
 |---|---|---|
 | 3DGS | calibrated | 1.96 |
 | SuGaR | calibrated | 1.33 |
+| VolSDF | calibrated | 0.86 |
 | NeuS | calibrated | 0.84 |
 | 2DGS | calibrated | 0.80 |
 | GOF | calibrated | 0.74 |
 | Neuralangelo | calibrated | 0.61 |
-| PGSR | calibrated | 0.53 |
+| QGS | calibrated | 0.54 |
+| PGSR | calibrated | 0.52 |
+| DiGS (preprint) | calibrated | 0.46 |
 | **Splatypus** | calibrated | **0.456** |
 | **Splatypus** | **estimated from the images** | 0.752 |
 
@@ -69,25 +72,25 @@ the same images and cameras:
 
 | Scene | Split | Ours, estimated cameras | PGSR, estimated cameras | Ours, reference cameras | PGSR, reference cameras |
 |---|---|---|---|---|---|
-| Truck | dev | **65.34** | 61.43 | **66.21** | 62.81 |
-| Ignatius | dev | **84.77** | 82.44 | **84.28** | 79.26 |
-| Caterpillar | dev | **56.36** | 46.91 | **54.19** | 45.76 |
-| Barn | dev | 50.20 | **53.14** | 60.92 | **66.01** |
-| Meetingroom | test | **38.91** | 33.00 | **36.73** | 33.84 |
-| Courthouse | test | **42.28** | 28.57 | **27.44** | 25.14 |
-| Church | test | **43.94** | 42.96 | **44.61** | 41.80 |
+| Truck | dev | **65.87** | 61.43 | **65.91** | 62.81 |
+| Ignatius | dev | **84.55** | 82.44 | **84.13** | 79.26 |
+| Caterpillar | dev | **57.28** | 46.91 | **55.18** | 45.76 |
+| Barn | dev | 49.82 | **53.14** | 61.92 | **66.01** |
+| Meetingroom | test | **40.85** | 33.00 | **37.96** | 33.84 |
+| Courthouse | test | **44.85** | 28.57 | **36.39** | 25.14 |
+| Church | test | **49.12** | 42.96 | **49.17** | 41.80 |
 
 - Development scenes were used for design decisions. Test scenes were run once.
 - Identical runs of our pipeline differ by up to 2.4 F (Truck), so smaller differences are ties.
 - The official reference trajectories of Courthouse (frames 291–401 and 794–880) and Church (frames 388–399 and
-  427–458) contain misregistered segments. Leaving those frames out for both methods gives Courthouse 39.26 against
-  25.55 and Church 44.47 against 45.05.
-- Over the six scenes in Gomez et al.'s table, our reference-camera mean is 55.0, against 52 for PGSR and 48 for
+  427–458) contain misregistered segments. Leaving those frames out for both methods gives Courthouse 39.47 against
+  25.55 and Church 49.92 against 45.05.
+- Over the six scenes in Gomez et al.'s table, our reference-camera mean is 56.9, against 52 for PGSR and 48 for
   Gaussian Wrapping as published there.
 
 ### Drop-in test
 
-F-score change against the final recipe on the Tanks and Temples development scenes (our cameras / reference cameras).
+F-score change against the recipe as it was before its last change (2026-12-11), on the Tanks and Temples development scenes (our cameras / reference cameras).
 Run-to-run noise: Truck 2.4, Ignatius 0.7, Caterpillar 2.0, Barn 1.3.
 
 | Change | Truck | Ignatius | Caterpillar | Barn |
@@ -98,7 +101,7 @@ Run-to-run noise: Truck 2.4, Ignatius 0.7, Caterpillar 2.0, Barn 1.3.
 
 Adding four networks stays within noise on every scene and protocol; with one candidate kept per pixel, DTU Chamfer moves
 by at most 0.006 mm. Removing the strongest source costs every scene. A better source is used where it is better: the
-laser scan lifts Barn from 50.20 to 58.08, above PGSR's 53.14.
+laser scan lifts Barn from 50.20 to 58.08 (measured before the recipe's last change), above PGSR's 53.14.
 
 ## 2. How it works
 
